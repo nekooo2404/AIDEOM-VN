@@ -1,0 +1,8 @@
+scenario,scenario_name,module,weight_growth,weight_productivity,weight_spillover,weight_export,weight_employment,weight_ai_readiness,weight_risk_penalty,K_share,D_share,AI_share,H_share,notes
+growth_oriented,Dinh huong tang truong,M2,0.22,0.22,0.12,0.20,0.06,0.14,0.04,0.50,0.25,0.15,0.10,Uu tien tang truong nang suat va xuat khau
+inclusive,Dinh huong bao trum,M2,0.08,0.10,0.24,0.06,0.24,0.10,0.18,0.30,0.20,0.10,0.40,Uu tien viec lam lan toa va giam rui ro
+S1,Truyen thong,M6,0.15,0.15,0.20,0.15,0.10,0.20,0.15,0.70,0.10,0.10,0.10,Kich ban tap trung von vat chat
+S2,So hoa nhanh,M6,0.15,0.15,0.20,0.15,0.10,0.20,0.15,0.25,0.45,0.15,0.15,Kich ban chuyen doi so nhanh
+S3,AI dan dat,M6,0.15,0.15,0.20,0.15,0.10,0.20,0.15,0.20,0.20,0.45,0.15,Kich ban AI centric
+S4,Bao trum so,M6,0.15,0.15,0.20,0.15,0.10,0.20,0.15,0.30,0.20,0.10,0.40,Kich ban uu tien vung yeu va nhan luc
+S5,Toi uu can bang,M6,0.15,0.15,0.20,0.15,0.10,0.20,0.15,0.33,0.27,0.20,0.20,Ty trong mac dinh khi chua chay LP

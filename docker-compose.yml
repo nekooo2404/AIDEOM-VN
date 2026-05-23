@@ -1,0 +1,8 @@
+services:
+  aideom-vn:
+    build: .
+    ports:
+      - "8501:8501"
+    environment:
+      STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
+      AIDEOM_STRICT_SOLVERS: "1"
