@@ -196,12 +196,13 @@ def rubric_scenario_mapping(summary: pd.DataFrame) -> pd.DataFrame:
     """Map assignment S1-S5 scenarios to the alternative rubric labels."""
 
     mapping = {
-        "S1": "Cơ sở",
-        "S2": "Cân bằng vùng",
-        "S3": "AI-Centric",
-        "S4": "Xanh hóa / Bao trùm",
-        "S5": "Khủng hoảng / Tối ưu cân bằng",
+        "S1": "Truyền thống",
+        "S2": "Số hóa nhanh",
+        "S3": "AI dẫn dắt",
+        "S4": "Bao trùm số",
+        "S5": "Tối ưu cân bằng",
     }
     out = summary.copy()
-    out["rubric_label"] = out["scenario"].map(mapping).fillna(out["scenario_name"])
+    out["scenario_label_expected"] = out["scenario"].map(mapping).fillna(out["scenario_name"])
+    out["rubric_label"] = out["scenario_label_expected"]
     return out

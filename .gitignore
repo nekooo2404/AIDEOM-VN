@@ -11,6 +11,7 @@ env/
 .env.*
 
 outputs/
+output/
 reports/ui_checks/
 *.log
 

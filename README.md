@@ -14,7 +14,7 @@ Nguyên mẫu Streamlit/Docker cho đề cuối kỳ môn **Các mô hình ra qu
 - `src/aideom_vn/risk.py`: Bài 7 pymoo NSGA-II 24 biến/4 mục tiêu, scatter 3D, parallel coordinates, opportunity cost; Bài 10 Pyomo/CBC hoặc GLPK, EV, SP, VSS, EVPI, robust regret.
 - `src/aideom_vn/rl_policy.py`: Bài 11 `gymnasium.Env`, Q-learning 10.000 episodes, so sánh chính sách `pi*`, `a1`, `a3`, random và DQN stable-baselines3.
 - `src/aideom_vn/scenario.py`: Bài 12 tích hợp M1-M6, bản đồ Digital Index + AI Readiness dùng `data/vietnam.geojson`, 5 kịch bản rubric, NetJob model theo PuLP/CBC và RL policy summary.
-- `app.py`: dashboard Streamlit nền tối, sidebar điều hướng, các tab Bài 1-12, tab RL trong Bài 12 và 5 tab riêng S1-S5.
+- `app.py`: dashboard Streamlit nền trắng, sidebar điều hướng, các tab Bài 1-12, tab RL trong Bài 12 và 5 tab riêng S1-S5.
 
 ## Chạy bằng Docker
 

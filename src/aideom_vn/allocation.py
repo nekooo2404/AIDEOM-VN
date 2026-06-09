@@ -18,6 +18,7 @@ def _format_region_solution(
     slacks: np.ndarray | None,
     status: str,
     objective_penalized: float,
+    fairness_form: str = "C5 hard",
 ) -> dict[str, object]:
     """Format a 6 x 4 allocation matrix into dashboard-ready tables."""
 
@@ -55,6 +56,7 @@ def _format_region_solution(
     return {
         "success": True,
         "status": status,
+        "fairness_form": fairness_form,
         "objective_penalized": float(objective_penalized),
         "gdp_gain": float((BETA_MATRIX * x).sum()),
         "allocation": allocation,
@@ -72,7 +74,7 @@ def solve_region_allocation(
     min_h_budget: float = 12000.0,
     gamma: float = 0.002,
     fairness_lambda: float = 0.70,
-    relax_fairness: bool = True,
+    relax_fairness: bool | str = "auto",
     slack_penalty: float = 1500.0,
 ) -> dict[str, object]:
     """Solve exercise 4 with SciPy HiGHS.
@@ -80,6 +82,35 @@ def solve_region_allocation(
     This remains as a numerical cross-check. The assignment-facing solvers are
     ``solve_region_allocation_pulp`` and ``solve_region_allocation_cvxpy``.
     """
+
+    if relax_fairness == "auto":
+        hard = solve_region_allocation(
+            regions,
+            budget,
+            region_floor,
+            region_cap,
+            min_h_budget,
+            gamma,
+            fairness_lambda,
+            relax_fairness=False,
+            slack_penalty=slack_penalty,
+        )
+        if hard["success"]:
+            return hard
+        soft = solve_region_allocation(
+            regions,
+            budget,
+            region_floor,
+            region_cap,
+            min_h_budget,
+            gamma,
+            fairness_lambda,
+            relax_fairness=True,
+            slack_penalty=slack_penalty,
+        )
+        soft["fairness_form"] = "C5 soft fallback"
+        soft["hard_fairness_status"] = hard["status"]
+        return soft
 
     n_regions = len(REGION_CODES)
     n_items = len(ITEMS)
@@ -153,7 +184,14 @@ def solve_region_allocation(
         }
     x = res.x[:n_x].reshape(n_regions, n_items)
     slacks = res.x[slack_start:] if relax_fairness else np.zeros(n_regions)
-    return _format_region_solution(regions, x, slacks, res.message, float(-res.fun))
+    return _format_region_solution(
+        regions,
+        x,
+        slacks,
+        res.message,
+        float(-res.fun),
+        "C5 soft with slack" if relax_fairness else "C5 hard",
+    )
 
 
 def solve_region_allocation_pulp(
@@ -164,10 +202,39 @@ def solve_region_allocation_pulp(
     min_h_budget: float = 12000.0,
     gamma: float = 0.002,
     fairness_lambda: float = 0.70,
-    relax_fairness: bool = True,
+    relax_fairness: bool | str = "auto",
     slack_penalty: float = 1500.0,
 ) -> dict[str, object]:
     """Solve exercise 4 with PuLP/CBC."""
+
+    if relax_fairness == "auto":
+        hard = solve_region_allocation_pulp(
+            regions,
+            budget,
+            region_floor,
+            region_cap,
+            min_h_budget,
+            gamma,
+            fairness_lambda,
+            relax_fairness=False,
+            slack_penalty=slack_penalty,
+        )
+        if hard["success"]:
+            return hard
+        soft = solve_region_allocation_pulp(
+            regions,
+            budget,
+            region_floor,
+            region_cap,
+            min_h_budget,
+            gamma,
+            fairness_lambda,
+            relax_fairness=True,
+            slack_penalty=slack_penalty,
+        )
+        soft["fairness_form"] = "C5 soft fallback"
+        soft["hard_fairness_status"] = hard["status"]
+        return soft
 
     model = pulp.LpProblem("VN_Digital_Budget_PuLP", pulp.LpMaximize)
     x = pulp.LpVariable.dicts("x", (range(len(REGION_CODES)), range(len(ITEMS))), lowBound=0, cat="Continuous")
@@ -196,11 +263,27 @@ def solve_region_allocation_pulp(
     model.solve(pulp.PULP_CBC_CMD(msg=False))
     status = pulp.LpStatus[model.status]
     if status != "Optimal":
-        return {"success": False, "status": status, "allocation": pd.DataFrame(), "matrix": pd.DataFrame(), "fairness": pd.DataFrame(), "item_totals": pd.DataFrame(), "gdp_gain": np.nan}
+        return {
+            "success": False,
+            "status": status,
+            "fairness_form": "C5 soft with slack" if relax_fairness else "C5 hard",
+            "allocation": pd.DataFrame(),
+            "matrix": pd.DataFrame(),
+            "fairness": pd.DataFrame(),
+            "item_totals": pd.DataFrame(),
+            "gdp_gain": np.nan,
+        }
 
     x_value = np.array([[pulp.value(x[r][j]) for j in range(len(ITEMS))] for r in range(len(REGION_CODES))], dtype=float)
     slack_value = np.array([pulp.value(slack[r]) for r in range(len(REGION_CODES))], dtype=float) if relax_fairness else np.zeros(len(REGION_CODES))
-    return _format_region_solution(regions, x_value, slack_value, status, float(pulp.value(model.objective)))
+    return _format_region_solution(
+        regions,
+        x_value,
+        slack_value,
+        status,
+        float(pulp.value(model.objective)),
+        "C5 soft with slack" if relax_fairness else "C5 hard",
+    )
 
 
 def solve_region_allocation_cvxpy(
@@ -211,10 +294,39 @@ def solve_region_allocation_cvxpy(
     min_h_budget: float = 12000.0,
     gamma: float = 0.002,
     fairness_lambda: float = 0.70,
-    relax_fairness: bool = True,
+    relax_fairness: bool | str = "auto",
     slack_penalty: float = 1500.0,
 ) -> dict[str, object]:
     """Solve exercise 4 with CVXPY."""
+
+    if relax_fairness == "auto":
+        hard = solve_region_allocation_cvxpy(
+            regions,
+            budget,
+            region_floor,
+            region_cap,
+            min_h_budget,
+            gamma,
+            fairness_lambda,
+            relax_fairness=False,
+            slack_penalty=slack_penalty,
+        )
+        if hard["success"]:
+            return hard
+        soft = solve_region_allocation_cvxpy(
+            regions,
+            budget,
+            region_floor,
+            region_cap,
+            min_h_budget,
+            gamma,
+            fairness_lambda,
+            relax_fairness=True,
+            slack_penalty=slack_penalty,
+        )
+        soft["fairness_form"] = "C5 soft fallback"
+        soft["hard_fairness_status"] = hard["status"]
+        return soft
 
     try:
         import cvxpy as cp
@@ -254,9 +366,25 @@ def solve_region_allocation_cvxpy(
         problem.solve(solver=cp.SCIPY, verbose=False)
 
     if problem.status not in {cp.OPTIMAL, cp.OPTIMAL_INACCURATE}:
-        return {"success": False, "status": problem.status, "allocation": pd.DataFrame(), "matrix": pd.DataFrame(), "fairness": pd.DataFrame(), "item_totals": pd.DataFrame(), "gdp_gain": np.nan}
+        return {
+            "success": False,
+            "status": problem.status,
+            "fairness_form": "C5 soft with slack" if relax_fairness else "C5 hard",
+            "allocation": pd.DataFrame(),
+            "matrix": pd.DataFrame(),
+            "fairness": pd.DataFrame(),
+            "item_totals": pd.DataFrame(),
+            "gdp_gain": np.nan,
+        }
     slack_value = np.asarray(slack.value, dtype=float) if relax_fairness else np.zeros(n_regions)
-    return _format_region_solution(regions, np.asarray(x.value, dtype=float), slack_value, str(problem.status), float(problem.value))
+    return _format_region_solution(
+        regions,
+        np.asarray(x.value, dtype=float),
+        slack_value,
+        str(problem.status),
+        float(problem.value),
+        "C5 soft with slack" if relax_fairness else "C5 hard",
+    )
 
 
 def compare_region_solvers(regions: pd.DataFrame, budget: float = 50000.0) -> pd.DataFrame:
@@ -275,6 +403,7 @@ def compare_region_solvers(regions: pd.DataFrame, budget: float = 50000.0) -> pd
                 "solver": solver,
                 "success": bool(result.get("success", False)),
                 "status": result.get("status", ""),
+                "fairness_form": result.get("fairness_form", ""),
                 "gdp_gain": result.get("gdp_gain", np.nan),
                 "fairness_shortfall": fairness["fairness_shortfall"].sum() if not fairness.empty else np.nan,
             }

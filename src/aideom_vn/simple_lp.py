@@ -8,12 +8,12 @@ import pulp
 from scipy.optimize import linprog
 
 
-ITEMS_B2 = ["I", "D", "H", "R&D"]
+ITEMS_B2 = ["I", "AI", "H", "R&D"]
 ITEM_LABELS_B2 = {
     "I": "Hạ tầng số",
-    "D": "Chuyển đổi số DN",
+    "AI": "AI và dữ liệu",
     "H": "Nhân lực số",
-    "R&D": "R&D / AI chiến lược",
+    "R&D": "R&D công nghệ",
 }
 OBJECTIVE_COEFFICIENTS = np.array([0.85, 1.20, 0.95, 1.35], dtype=float)
 MINIMUMS = np.array([25.0, 15.0, 20.0, 10.0], dtype=float)
@@ -90,7 +90,7 @@ def solve_simple_budget_pulp(
     for i, item in enumerate(ITEMS_B2):
         model += x[item] >= minimums[i], f"C_min_{item}"
     model += (
-        strategic_min_share * (x["I"] + x["H"]) <= (1 - strategic_min_share) * (x["D"] + x["R&D"]),
+        strategic_min_share * (x["I"] + x["H"]) <= (1 - strategic_min_share) * (x["AI"] + x["R&D"]),
         "C6_strategic_share",
     )
 
@@ -161,7 +161,7 @@ def budget_sensitivity_cases(budgets: tuple[float, ...] = (100.0, 120.0, 140.0))
                 "marginal_delta_vs_previous": np.nan if previous_objective is None else objective - previous_objective,
                 "shadow_price_budget": float(summary.get("shadow_budget", 0.0)),
                 "x_I": float(allocation.loc[allocation["item"] == "I", "allocation_trillion_VND"].iloc[0]) if not allocation.empty else np.nan,
-                "x_D": float(allocation.loc[allocation["item"] == "D", "allocation_trillion_VND"].iloc[0]) if not allocation.empty else np.nan,
+                "x_AI": float(allocation.loc[allocation["item"] == "AI", "allocation_trillion_VND"].iloc[0]) if not allocation.empty else np.nan,
                 "x_H": float(allocation.loc[allocation["item"] == "H", "allocation_trillion_VND"].iloc[0]) if not allocation.empty else np.nan,
                 "x_R&D": float(allocation.loc[allocation["item"] == "R&D", "allocation_trillion_VND"].iloc[0]) if not allocation.empty else np.nan,
             }
@@ -189,7 +189,7 @@ def human_capital_priority_case() -> pd.DataFrame:
                 "delta_Z_vs_base": objective - base_objective,
                 "budget_used": float(summary["budget_used"]),
                 "x_I": float(allocation.loc[allocation["item"] == "I", "allocation_trillion_VND"].iloc[0]) if not allocation.empty else np.nan,
-                "x_D": float(allocation.loc[allocation["item"] == "D", "allocation_trillion_VND"].iloc[0]) if not allocation.empty else np.nan,
+                "x_AI": float(allocation.loc[allocation["item"] == "AI", "allocation_trillion_VND"].iloc[0]) if not allocation.empty else np.nan,
                 "x_H": float(allocation.loc[allocation["item"] == "H", "allocation_trillion_VND"].iloc[0]) if not allocation.empty else np.nan,
                 "x_R&D": float(allocation.loc[allocation["item"] == "R&D", "allocation_trillion_VND"].iloc[0]) if not allocation.empty else np.nan,
             }

@@ -10,9 +10,57 @@ from .constants import PRODUCTION_COEFFICIENTS
 from .production import estimate_tfp
 
 
+DYNAMIC_PARAMS = {
+    "delta_K": 0.05,
+    "delta_D": 0.12,
+    "delta_AI": 0.15,
+    "theta_H": 0.80,
+    "mu": 0.02,
+    "phi1": 0.003,
+    "phi2": 0.002,
+    "phi3": 0.004,
+    "investment_unit": 1000.0,
+}
+
+
 def _cobb_douglas(A: float, K: float, L: float, D: float, AI: float, H: float) -> float:
     c = PRODUCTION_COEFFICIENTS
     return float(A * K ** c["K"] * L ** c["L"] * D ** c["D"] * AI ** c["AI"] * H ** c["H"])
+
+
+def _dynamic_transition(
+    K: float,
+    D: float,
+    AI: float,
+    H: float,
+    A: float,
+    I_K: float,
+    I_D: float,
+    I_AI: float,
+    I_H: float,
+) -> tuple[float, float, float, float, float]:
+    """State equations from exercise 8 with investments expressed in nghìn tỷ VND."""
+
+    unit = DYNAMIC_PARAMS["investment_unit"]
+    i_k = I_K / unit
+    i_d = I_D / unit
+    i_ai = I_AI / unit
+    i_h = I_H / unit
+    next_K = (1 - DYNAMIC_PARAMS["delta_K"]) * K + I_K
+    next_D = (1 - DYNAMIC_PARAMS["delta_D"]) * D + i_d
+    next_AI = (1 - DYNAMIC_PARAMS["delta_AI"]) * AI + i_ai
+    brain_drain = DYNAMIC_PARAMS["mu"] * H
+    next_H = H + DYNAMIC_PARAMS["theta_H"] * i_h - brain_drain
+    next_D = min(60.0, max(1.0, next_D))
+    next_AI = min(240.0, max(1.0, next_AI))
+    next_H = min(65.0, max(1.0, next_H))
+    next_A = A * (
+        1
+        + DYNAMIC_PARAMS["phi1"] * (next_D / 100.0)
+        + DYNAMIC_PARAMS["phi2"] * (next_AI / 100.0)
+        + DYNAMIC_PARAMS["phi3"] * (next_H / 100.0)
+    )
+    return next_K, next_D, next_AI, next_H, next_A
 
 
 def simulate_dynamic_strategy(
@@ -82,12 +130,8 @@ def simulate_dynamic_strategy(
             }
         )
 
-        K = (1 - 0.05) * K + 0.80 * I_K
-        D = min(55.0, (1 - 0.12) * D + 0.020 * I_D)
-        AI = min(220.0, (1 - 0.15) * AI + 0.010 * I_AI)
-        H = min(60.0, H + 0.0035 * I_H - 0.02 * H)
+        K, D, AI, H, A = _dynamic_transition(K, D, AI, H, A, I_K, I_D, I_AI, I_H)
         L *= 1.006
-        A *= 1 + 0.003 * (D / 100.0) + 0.002 * (AI / 100.0) + 0.004 * (H / 100.0)
 
     path = pd.DataFrame(rows)
     summary = {
@@ -197,12 +241,8 @@ def _simulate_controls(macro: pd.DataFrame, controls: np.ndarray, shock_2028: bo
                 "investment_rate": invest_rate,
             }
         )
-        K = (1 - 0.05) * K + 0.80 * I_K
-        D = min(55.0, (1 - 0.12) * D + 0.020 * I_D)
-        AI = min(220.0, (1 - 0.15) * AI + 0.010 * I_AI)
-        H = min(60.0, H + 0.0035 * I_H - 0.02 * H)
+        K, D, AI, H, A = _dynamic_transition(K, D, AI, H, A, I_K, I_D, I_AI, I_H)
         L *= 1.006
-        A *= 1 + 0.003 * (D / 100.0) + 0.002 * (AI / 100.0) + 0.004 * (H / 100.0)
     return pd.DataFrame(rows), float(welfare)
 
 
@@ -277,11 +317,7 @@ def _dynamic_step(
     total_investment = Y * invest_rate
     I_K, I_D, I_AI, I_H = total_investment * shares
     C = max(1.0, Y - total_investment)
-    next_K = (1 - 0.05) * K + 0.80 * I_K
-    next_D = min(55.0, (1 - 0.12) * D + 0.020 * I_D)
-    next_AI = min(220.0, (1 - 0.15) * AI + 0.010 * I_AI)
-    next_H = min(60.0, H + 0.0035 * I_H - 0.02 * H)
-    next_A = A * (1 + 0.003 * (next_D / 100.0) + 0.002 * (next_AI / 100.0) + 0.004 * (next_H / 100.0))
+    next_K, next_D, next_AI, next_H, next_A = _dynamic_transition(K, D, AI, H, A, I_K, I_D, I_AI, I_H)
     row = {
         "year": float(year),
         "Y": Y,

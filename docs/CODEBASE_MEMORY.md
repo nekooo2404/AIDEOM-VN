@@ -51,7 +51,7 @@ data/*.csv + vietnam.geojson
 
 `simple_lp.py`:
 
-- Bài 2 LP 4 biến `I, D, H, R&D`, tối đa hóa GDP gain với tổng ngân sách, sàn từng hạng mục và ràng buộc tỷ trọng chiến lược D+R&D.
+- Bài 2 LP 4 biến `I, AI, H, R&D`, tối đa hóa GDP gain với tổng ngân sách, sàn từng hạng mục và ràng buộc tỷ trọng chiến lược AI+R&D.
 - Có SciPy HiGHS (`solve_simple_budget`) và PuLP/CBC (`solve_simple_budget_pulp`) kèm dual/shadow price.
 - Có độ nhạy B=100/120/140 và case ưu tiên nhân lực `x3 >= 30`.
 
@@ -61,7 +61,7 @@ data/*.csv + vietnam.geojson
 - `policy_weight_comparison()` so sánh profile tăng trưởng và bao trùm.
 - `topsis()` xếp hạng 6 vùng với 8 tiêu chí; Gini là cost criterion.
 - `entropy_weights()`, `compare_topsis_weights()`, `ahp_topsis()` và `scikit_criteria_topsis()` là các biến thể/đối chiếu.
-- `topsis_ai_weight_sensitivity()` quét `w_AI` từ 0.10 đến 0.40 và tính ổn định top-3.
+- `topsis_ai_weight_sensitivity()` quét `w_AI` từ 0.10 đến 0.40 theo đề, trả cả điểm TOPSIS, rank, trọng số đã chuẩn hóa và tính ổn định top-3.
 
 ## 4. Logic Bài 4-6 và M3
 

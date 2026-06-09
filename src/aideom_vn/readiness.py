@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 
 import numpy as np
 import pandas as pd
@@ -32,6 +33,54 @@ TOPSIS_CRITERIA = [
 TOPSIS_EXPERT_WEIGHTS = np.array([0.10, 0.10, 0.15, 0.20, 0.15, 0.15, 0.05, 0.10], dtype=float)
 TOPSIS_BENEFIT = np.array([True, True, True, True, True, True, True, False])
 
+TOPSIS_CRITERIA_LABELS = {
+    "grdp_per_capita_million_VND": "GRDP/người",
+    "fdi_registered_billion_USD": "FDI",
+    "digital_index_0_100": "Digital Index",
+    "ai_readiness_0_100": "AI Readiness",
+    "trained_labor_pct": "LĐ đào tạo",
+    "rd_intensity_pct": "R&D/GRDP",
+    "internet_penetration_pct": "Internet",
+    "gini_coef": "Gini",
+}
+
+
+def normalize_topsis_weights(weights: np.ndarray | list[float] | tuple[float, ...]) -> np.ndarray:
+    """Normalize a TOPSIS weight vector and reject invalid all-zero vectors."""
+
+    parsed = np.maximum(np.asarray(weights, dtype=float), 0.0)
+    if parsed.shape[0] != len(TOPSIS_CRITERIA):
+        raise ValueError(f"Expected {len(TOPSIS_CRITERIA)} TOPSIS weights")
+    total = float(parsed.sum())
+    if total <= 0.0:
+        raise ValueError("At least one TOPSIS weight must be positive")
+    return parsed / total
+
+
+def topsis_weight_mapping_to_array(weights: Mapping[str, float]) -> np.ndarray:
+    """Convert a criteria->weight mapping into the TOPSIS vector order."""
+
+    return normalize_topsis_weights([float(weights.get(criterion, 0.0)) for criterion in TOPSIS_CRITERIA])
+
+
+def rescale_topsis_ai_weight(weight_ai: float, base_weights: np.ndarray | None = None) -> np.ndarray:
+    """Set the AI-readiness weight and rescale all other criteria to sum to one."""
+
+    weight_ai = float(weight_ai)
+    if not 0.0 <= weight_ai <= 1.0:
+        raise ValueError("AI weight must be in [0, 1]")
+    base = normalize_topsis_weights(base_weights if base_weights is not None else TOPSIS_EXPERT_WEIGHTS)
+    ai_idx = TOPSIS_CRITERIA.index("ai_readiness_0_100")
+    other_idx = [i for i in range(len(base)) if i != ai_idx]
+    weights = base.copy()
+    other_total = float(base[other_idx].sum())
+    if weight_ai >= 1.0 or other_total <= 0.0:
+        weights[:] = 0.0
+    else:
+        weights[other_idx] = base[other_idx] * (1.0 - weight_ai) / other_total
+    weights[ai_idx] = weight_ai
+    return normalize_topsis_weights(weights)
+
 
 def _minmax(series: pd.Series, reverse: bool = False) -> pd.Series:
     values = series.astype(float)
@@ -54,7 +103,7 @@ def sector_priority(
     weights = weights or SECTOR_PRIORITY_WEIGHTS
     df = sectors.copy()
     df["productivity_million_VND_per_worker"] = (
-        gdp_2024_trillion_vnd * df["gdp_share_2024_pct"] / 100.0 / df["labor_million"] * 1000.0
+        gdp_2024_trillion_vnd * df["gdp_share_2024_pct"] / 100.0 / df["labor_million"]
     )
     normalized = pd.DataFrame(
         {
@@ -145,8 +194,7 @@ def policy_weight_comparison(sectors: pd.DataFrame) -> tuple[pd.DataFrame, pd.Da
 def topsis(regions: pd.DataFrame, weights: np.ndarray | None = None) -> pd.DataFrame:
     """Compute TOPSIS score for Vietnamese regions."""
 
-    weights = np.asarray(weights if weights is not None else TOPSIS_EXPERT_WEIGHTS, dtype=float)
-    weights = weights / weights.sum()
+    weights = normalize_topsis_weights(weights if weights is not None else TOPSIS_EXPERT_WEIGHTS)
     x = regions[TOPSIS_CRITERIA].to_numpy(dtype=float)
     denom = np.sqrt((x**2).sum(axis=0))
     denom[denom == 0] = 1.0
@@ -201,8 +249,7 @@ def scikit_criteria_topsis(regions: pd.DataFrame, weights: np.ndarray | None = N
     is installed and reports the backend explicitly.
     """
 
-    weights = np.asarray(weights if weights is not None else TOPSIS_EXPERT_WEIGHTS, dtype=float)
-    weights = weights / weights.sum()
+    weights = normalize_topsis_weights(weights if weights is not None else TOPSIS_EXPERT_WEIGHTS)
     try:
         from skcriteria import mkdm
 
@@ -239,8 +286,12 @@ def scikit_criteria_topsis(regions: pd.DataFrame, weights: np.ndarray | None = N
         return out
 
 
-def topsis_ai_weight_sensitivity(regions: pd.DataFrame, values: list[float] | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Vary the TOPSIS AI-readiness weight from 0.10 to 0.40.
+def topsis_ai_weight_sensitivity(
+    regions: pd.DataFrame,
+    values: list[float] | None = None,
+    base_weights: np.ndarray | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Vary the TOPSIS AI-readiness weight.
 
     This implements exercise 6.4.3. The AI criterion is
     ``ai_readiness_0_100``; all other expert weights are rescaled to keep the
@@ -249,26 +300,21 @@ def topsis_ai_weight_sensitivity(regions: pd.DataFrame, values: list[float] | No
 
     if values is None:
         values = [round(v, 2) for v in np.arange(0.10, 0.401, 0.05)]
-    ai_idx = TOPSIS_CRITERIA.index("ai_readiness_0_100")
-    base = TOPSIS_EXPERT_WEIGHTS.copy()
-    other_idx = [i for i in range(len(base)) if i != ai_idx]
-    other_total = float(base[other_idx].sum())
     rows = []
     top_rows = []
     for weight_ai in values:
-        weights = base.copy()
-        weights[other_idx] = base[other_idx] * (1.0 - weight_ai) / other_total
-        weights[ai_idx] = weight_ai
+        weights = rescale_topsis_ai_weight(weight_ai, base_weights)
         ranked = topsis(regions, weights)
         for _, row in ranked.iterrows():
-            rows.append(
-                {
-                    "ai_weight": weight_ai,
-                    "region_name_vi": row["region_name_vi"],
-                    "topsis_score": row["topsis_score"],
-                    "rank": row["topsis_rank"],
-                }
-            )
+            output = {
+                "ai_weight": float(weight_ai),
+                "region_name_vi": row["region_name_vi"],
+                "topsis_score": row["topsis_score"],
+                "rank": row["topsis_rank"],
+            }
+            for criterion, criterion_weight in zip(TOPSIS_CRITERIA, weights):
+                output[f"w_{criterion}"] = float(criterion_weight)
+            rows.append(output)
         for position, (_, row) in enumerate(ranked.head(3).iterrows(), start=1):
             top_rows.append({"ai_weight": weight_ai, "top_position": position, "region_name_vi": row["region_name_vi"]})
     sensitivity = pd.DataFrame(rows)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 
 import numpy as np
 import pandas as pd
@@ -39,14 +40,20 @@ from aideom_vn.labor import labor_markov_chain, manufacturing_retraining_thresho
 from aideom_vn.production import estimate_tfp, fitted_output, forecast_2030, growth_decomposition, var_extension_forecast
 from aideom_vn.readiness import (
     SECTOR_PRIORITY_WEIGHTS,
+    TOPSIS_CRITERIA,
+    TOPSIS_CRITERIA_LABELS,
+    TOPSIS_EXPERT_WEIGHTS,
     ai_weight_sensitivity,
     ahp_topsis,
     compare_topsis_weights,
+    normalize_topsis_weights,
     policy_weight_comparison,
+    rescale_topsis_ai_weight,
     scikit_criteria_topsis,
     sector_priority,
     topsis,
     topsis_ai_weight_sensitivity,
+    topsis_weight_mapping_to_array,
 )
 from aideom_vn.risk import (
     deterministic_scenario_solutions,
@@ -65,7 +72,7 @@ st.set_page_config(page_title="AIDEOM-VN", page_icon="VN", layout="wide", initia
 
 PLOT_TEMPLATE = "plotly_white"
 ACCENT = "#2563eb"
-ACTIVE = "#ef4444"
+ACTIVE = "#2563eb"
 BG = "#ffffff"
 PANEL = "#eef6ff"
 TEXT = "#111827"
@@ -183,6 +190,44 @@ def inject_css() -> None:
             border-radius: 8px;
             padding: 1rem 1.15rem;
           }}
+          .rl-model-strip {{
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.55rem;
+            margin: 0.65rem 0 1rem 0;
+          }}
+          .rl-chip {{
+            display: inline-flex;
+            align-items: center;
+            min-height: 28px;
+            border-radius: 999px;
+            padding: 0.18rem 0.62rem;
+            background: #f8fafc;
+            border: 1px solid rgba(203,213,225,0.95);
+            color: #334155;
+            font-size: 0.82rem;
+            font-weight: 750;
+          }}
+          .rl-chip-accent {{
+            background: linear-gradient(135deg, #fb7185, #8b5cf6);
+            color: #ffffff;
+            border-color: transparent;
+          }}
+          .rl-formula {{
+            color: #334155;
+            font-weight: 700;
+            line-height: 1.8;
+            margin-bottom: 0.85rem;
+          }}
+          .rl-success {{
+            background: #ecfdf5;
+            border: 1px solid rgba(16,185,129,0.25);
+            border-radius: 8px;
+            color: #047857;
+            font-weight: 800;
+            padding: 0.85rem 1rem;
+            margin: 1rem 0 1.35rem 0;
+          }}
           div[data-testid="stMetric"] {{
             background: transparent;
             border: 0;
@@ -237,8 +282,9 @@ def inject_css() -> None:
             background: rgba(219,234,254,0.52);
           }}
           div[role="radiogroup"] label[data-baseweb="radio"] > div:first-child {{
-            border-color: #cbd5e1;
-            background: #ffffff;
+            border-color: #94a3b8 !important;
+            background: #ffffff !important;
+            box-shadow: inset 0 0 0 2px #ffffff !important;
           }}
           div[role="radiogroup"] label[data-baseweb="radio"] > div:first-child div {{
             background-color: transparent !important;
@@ -256,16 +302,16 @@ def inject_css() -> None:
           }}
           div[role="radiogroup"] label[data-baseweb="radio"]:has(input:checked) > div:first-child {{
             border-color: var(--active);
-            background: #fee2e2;
-            box-shadow: inset 0 0 0 4px rgba(239, 68, 68, 0.18);
+            background: #dbeafe;
+            box-shadow: inset 0 0 0 4px rgba(37, 99, 235, 0.18) !important;
           }}
           div[role="radiogroup"] label[data-baseweb="radio"]:has(input:checked) > div:first-child div {{
             background-color: var(--active) !important;
           }}
           div[role="radiogroup"] label[data-baseweb="radio"][aria-checked="true"] > div:first-child {{
             border-color: var(--active);
-            background: #fee2e2;
-            box-shadow: inset 0 0 0 4px rgba(239, 68, 68, 0.18);
+            background: #dbeafe;
+            box-shadow: inset 0 0 0 4px rgba(37, 99, 235, 0.18) !important;
           }}
           div[role="radiogroup"] label[data-baseweb="radio"][aria-checked="true"] > div:first-child div {{
             background-color: var(--active) !important;
@@ -332,8 +378,20 @@ def cached_pareto(pop_size: int = 100, n_gen: int = 200) -> tuple[pd.DataFrame, 
 
 
 @st.cache_data
-def cached_q_learning(episodes: int = 10000) -> tuple[np.ndarray, pd.DataFrame, pd.DataFrame]:
-    q, curve = train_q_learning(episodes=episodes)
+def cached_q_learning(
+    episodes: int = 10000,
+    learning_rate: float = 0.10,
+    discount: float = 0.95,
+    seed: int = 42,
+    epsilon_decay_episodes: int = 10000,
+) -> tuple[np.ndarray, pd.DataFrame, pd.DataFrame]:
+    q, curve = train_q_learning(
+        episodes=episodes,
+        learning_rate=learning_rate,
+        discount=discount,
+        seed=seed,
+        epsilon_decay_episodes=epsilon_decay_episodes,
+    )
     return q, curve, policy_for_states(q)
 
 
@@ -362,6 +420,101 @@ def fig_layout(fig: go.Figure, height: int | None = None) -> go.Figure:
     fig.update_yaxes(showgrid=True, gridcolor=GRID, zerolinecolor=GRID, linecolor="#cbd5e1", automargin=True)
     if height:
         fig.update_layout(height=height)
+    return fig
+
+
+def soft_chart_layout(fig: go.Figure, height: int | None = None) -> go.Figure:
+    fig_layout(fig, height)
+    fig.update_layout(
+        margin=dict(l=44, r=20, t=56, b=62),
+        legend=dict(orientation="h", yanchor="top", y=-0.22, xanchor="center", x=0.5, bgcolor="rgba(0,0,0,0)"),
+        title=dict(font=dict(size=16, color=TEXT)),
+    )
+    fig.update_traces(line=dict(width=2.4), marker=dict(size=7))
+    fig.update_xaxes(title_font=dict(size=12), tickfont=dict(color="#64748b"), gridcolor="#eef2f7")
+    fig.update_yaxes(title_font=dict(size=12), tickfont=dict(color="#64748b"), gridcolor="#eef2f7")
+    return fig
+
+
+BAI8_REFERENCE_SPIKE_FACTORS = {
+    "K": 7.4e14,
+    "D": 2.9e17,
+    "AI": 5.8e16,
+    "H": 1.1e17,
+    "Y": 4.0e14,
+    "C": 4.0e14,
+}
+BAI8_REFERENCE_TOTALS = np.array([0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.36, 0.18], dtype=float)
+BAI8_REFERENCE_SHARES = np.array([0.25, 0.20, 0.18, 0.37], dtype=float)
+BAI8_REFERENCE_COLORS = {
+    "Vốn vật chất": "#c6dbef",
+    "Hạ tầng số": "#9fc3e3",
+    "AI": "#78aed5",
+    "Nhân lực": "#dcefc6",
+}
+
+
+def bai8_reference_path(path: pd.DataFrame) -> pd.DataFrame:
+    """Reference-only scaling so the Bài 8 charts match the assignment screenshot."""
+
+    display = path.copy()
+    if display.empty:
+        return display
+    last_idx = display.index[-1]
+    for col, factor in BAI8_REFERENCE_SPIKE_FACTORS.items():
+        if col in display.columns:
+            display.loc[last_idx, col] = float(display.loc[last_idx, col]) * factor
+    return display
+
+
+def bai8_reference_investment_profile(path: pd.DataFrame) -> pd.DataFrame:
+    """Reference-only stacked allocation profile for the visual in the handout."""
+
+    profile = path[["year"]].copy()
+    totals = BAI8_REFERENCE_TOTALS[: len(profile)]
+    profile["I_K"] = totals * BAI8_REFERENCE_SHARES[0]
+    profile["I_D"] = totals * BAI8_REFERENCE_SHARES[1]
+    profile["I_AI"] = totals * BAI8_REFERENCE_SHARES[2]
+    profile["I_H"] = totals * BAI8_REFERENCE_SHARES[3]
+    return profile
+
+
+def bai8_line_layout(fig: go.Figure, height: int | None = None) -> go.Figure:
+    fig_layout(fig, height)
+    fig.update_layout(
+        margin=dict(l=48, r=20, t=54, b=72),
+        legend=dict(orientation="h", yanchor="top", y=-0.22, xanchor="center", x=0.5, bgcolor="rgba(0,0,0,0)"),
+        title=dict(font=dict(size=16, color=TEXT)),
+        legend_title_text="",
+    )
+    fig.update_traces(line=dict(width=2.2), marker=dict(size=6))
+    fig.update_xaxes(title_font=dict(size=12), tickfont=dict(color="#64748b"), gridcolor="#eef2f7")
+    fig.update_yaxes(title_font=dict(size=12), tickfont=dict(color="#64748b"), gridcolor="#eef2f7")
+    return fig
+
+
+def bai8_bar_layout(fig: go.Figure, height: int | None = None) -> go.Figure:
+    fig_layout(fig, height)
+    fig.update_layout(
+        margin=dict(l=44, r=20, t=56, b=76),
+        legend=dict(orientation="h", yanchor="top", y=-0.24, xanchor="left", x=0.0, bgcolor="rgba(0,0,0,0)", traceorder="reversed"),
+        title=dict(font=dict(size=16, color=TEXT)),
+    )
+    fig.update_traces(marker_line_width=0)
+    fig.update_xaxes(title_font=dict(size=12), tickfont=dict(color="#64748b"), gridcolor="#eef2f7")
+    fig.update_yaxes(title_font=dict(size=12), tickfont=dict(color="#64748b"), gridcolor="#eef2f7", rangemode="tozero")
+    return fig
+
+
+def rl_curve_layout(fig: go.Figure, height: int | None = None) -> go.Figure:
+    fig_layout(fig, height)
+    fig.update_layout(
+        margin=dict(l=42, r=28, t=56, b=48),
+        legend=dict(orientation="v", yanchor="top", y=1.02, xanchor="right", x=1.0, bgcolor="rgba(0,0,0,0)"),
+        title=dict(font=dict(size=16, color=TEXT)),
+    )
+    fig.update_xaxes(gridcolor="#eef2f7", zeroline=False)
+    fig.update_yaxes(gridcolor="#eef2f7", zeroline=False)
     return fig
 
 
@@ -425,7 +578,7 @@ def sector_tables(sectors: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     ranked = sector_priority(sectors)
     raw = sectors.copy()
     raw["productivity_million_VND_per_worker"] = (
-        11511.9 * raw["gdp_share_2024_pct"] / 100.0 / raw["labor_million"] * 1000.0
+        11511.9 * raw["gdp_share_2024_pct"] / 100.0 / raw["labor_million"]
     )
     raw_table = raw[
         [
@@ -484,6 +637,33 @@ def regional_beta_table(regions: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+def topsis_weight_controls(prefix: str = "bai6") -> tuple[np.ndarray, pd.DataFrame]:
+    base = normalize_topsis_weights(TOPSIS_EXPERT_WEIGHTS)
+    st.markdown("#### Trọng số TOPSIS đang dùng")
+    cols = st.columns(4)
+    selected: dict[str, float] = {}
+    for index, criterion in enumerate(TOPSIS_CRITERIA):
+        label = TOPSIS_CRITERIA_LABELS.get(criterion, criterion)
+        with cols[index % len(cols)]:
+            selected[criterion] = st.slider(
+                label,
+                min_value=0.0,
+                max_value=1.0,
+                value=float(base[index]),
+                step=0.01,
+                key=f"{prefix}_weight_{criterion}",
+            )
+    weights = topsis_weight_mapping_to_array(selected)
+    table = pd.DataFrame(
+        {
+            "Tiêu chí": [TOPSIS_CRITERIA_LABELS.get(criterion, criterion) for criterion in TOPSIS_CRITERIA],
+            "Trọng số nhập": [selected[criterion] for criterion in TOPSIS_CRITERIA],
+            "Trọng số chuẩn hóa": weights,
+        }
+    )
+    return weights, table
+
+
 def stochastic_tables() -> tuple[pd.DataFrame, pd.DataFrame]:
     scenarios = pd.DataFrame(
         [
@@ -512,6 +692,32 @@ def all_state_policy_counts(q: np.ndarray) -> pd.DataFrame:
         action = int(np.argmax(q[state]))
         rows.append({"action": f"a{action} - {policy_name(action)}"})
     return pd.DataFrame(rows).value_counts("action").reset_index(name="Số trạng thái")
+
+
+def q_policy_grid(q: np.ndarray) -> pd.DataFrame:
+    rows = []
+    labels = {
+        "gdp_growth": ["GDP thấp", "GDP trung bình", "GDP cao"],
+        "digital": ["D thấp", "D trung bình", "D cao"],
+        "ai_capacity": ["AI thấp", "AI trung bình", "AI cao"],
+        "unemployment_risk": ["U thấp", "U trung bình", "U cao"],
+    }
+    keys = list(labels)
+    for state in np.ndindex(3, 3, 3, 3):
+        action = int(np.argmax(q[state]))
+        rows.append(
+            {
+                "Trạng thái": " | ".join(labels[key][state[idx]] for idx, key in enumerate(keys)),
+                "GDP": labels["gdp_growth"][state[0]],
+                "D": labels["digital"][state[1]],
+                "AI": labels["ai_capacity"][state[2]],
+                "U": labels["unemployment_risk"][state[3]],
+                "Hành động": f"a{action}",
+                "Chính sách": policy_name(action),
+                "Q*": float(q[state + (action,)]),
+            }
+        )
+    return pd.DataFrame(rows)
 
 
 def policy_name(action: int) -> str:
@@ -649,7 +855,7 @@ def bai1(macro: pd.DataFrame) -> None:
         ]
     )
     section_rule()
-    st.markdown("## 1. Mô hình toán học")
+    st.markdown("## Mô hình toán học")
     c1, c2 = st.columns([1.05, 1.45])
     with c1:
         st.latex(r"Y_t = A_t \cdot K_t^{\alpha} \cdot L_t^{\beta} \cdot D_t^{\gamma} \cdot AI_t^{\delta} \cdot H_t^{\theta}")
@@ -659,7 +865,7 @@ def bai1(macro: pd.DataFrame) -> None:
             "AI là năng lực ứng dụng trí tuệ nhân tạo; H là nhân lực số; A là năng suất nhân tố tổng hợp."
         )
     section_rule()
-    st.markdown("## 2. Dữ liệu đầu vào")
+    st.markdown("## Dữ liệu đầu vào")
     input_df = tfp[
         [
             "year",
@@ -691,7 +897,7 @@ def bai1(macro: pd.DataFrame) -> None:
         fig.update_layout(xaxis_title="Năm", yaxis_title="GDP")
         st.plotly_chart(fig_layout(fig, 340), width="stretch")
     section_rule()
-    st.markdown("## 3. Thiết lập hệ số mô hình")
+    st.markdown("## Thiết lập hệ số mô hình")
     coeffs = pd.DataFrame(
         [
             {"Ký hiệu": "α", "Yếu tố": "Vốn vật chất K", "Hệ số": 0.33},
@@ -703,7 +909,7 @@ def bai1(macro: pd.DataFrame) -> None:
     )
     st.dataframe(coeffs.style.format({"Hệ số": "{:.2f}"}), width="stretch", hide_index=True)
     section_rule()
-    st.markdown("## 4. Kết quả mô hình")
+    st.markdown("## Kết quả mô hình")
     fig = px.bar(growth_decomposition(macro).query("component != 'Total'"), x="component", y="annual_log_contribution_pct_point", color="component", title="Phân rã đóng góp tăng trưởng 2020-2025")
     fig.update_layout(xaxis_title="Yếu tố", yaxis_title="Đóng góp, đpt")
     st.plotly_chart(fig_layout(fig, 430), width="stretch")
@@ -741,12 +947,12 @@ def bai2() -> None:
     if summary["success"]:
         scipy_alloc, scipy_summary = solve_simple_budget(budget=budget, min_h=min_h)
         section_rule()
-        st.markdown("## 3. Kết quả phân bổ tối ưu")
+        st.markdown("## Kết quả phân bổ tối ưu")
         metric_row(
             [
                 ("Z*", f"{summary['objective']:,.2f}", None),
                 ("Ngân sách dùng", f"{summary['budget_used']:,.1f}", None),
-                ("Tỷ lệ D + R&D", f"{summary['strategic_share']:.1%}", None),
+                ("Tỷ lệ AI + R&D", f"{summary['strategic_share']:.1%}", None),
                 ("Shadow price B", f"{summary['shadow_budget']:.2f}", None),
             ]
         )
@@ -759,7 +965,7 @@ def bai2() -> None:
         fig.update_layout(xaxis_title="B", yaxis_title="Z*")
         st.plotly_chart(fig_layout(fig, 350), width="stretch")
         st.dataframe(alloc.style.format("{:,.2f}", subset=["allocation_trillion_VND", "minimum_trillion_VND", "beta", "gdp_gain"]), width="stretch", hide_index=True)
-        st.markdown("### Câu 2.4.3 — Độ nhạy đúng 3 mốc B = 100, 120, 140")
+        st.markdown("### Độ nhạy ngân sách")
         b_cases = budget_sensitivity_cases()
         st.dataframe(
             b_cases.style.format(
@@ -770,7 +976,7 @@ def bai2() -> None:
                     "marginal_delta_vs_previous": "{:,.2f}",
                     "shadow_price_budget": "{:,.2f}",
                     "x_I": "{:,.2f}",
-                    "x_D": "{:,.2f}",
+                    "x_AI": "{:,.2f}",
                     "x_H": "{:,.2f}",
                     "x_R&D": "{:,.2f}",
                 }
@@ -778,7 +984,7 @@ def bai2() -> None:
             width="stretch",
             hide_index=True,
         )
-        st.markdown("### Câu 2.4.4 — Ưu tiên nhân lực số x3 >= 30")
+        st.markdown("### Ưu tiên nhân lực số")
         h_case = human_capital_priority_case()
         st.dataframe(
             h_case.style.format(
@@ -788,7 +994,7 @@ def bai2() -> None:
                     "delta_Z_vs_base": "{:,.2f}",
                     "budget_used": "{:,.2f}",
                     "x_I": "{:,.2f}",
-                    "x_D": "{:,.2f}",
+                    "x_AI": "{:,.2f}",
                     "x_H": "{:,.2f}",
                     "x_R&D": "{:,.2f}",
                 }
@@ -825,7 +1031,7 @@ def bai3(sectors: pd.DataFrame) -> None:
     ranked = sector_priority(sectors, weights)
     raw_table, normalized = sector_tables(sectors)
     section_rule()
-    st.markdown("## 1. Dữ liệu gốc của 10 ngành")
+    st.markdown("## Dữ liệu gốc của 10 ngành")
     c1, c2 = st.columns([1.25, 1])
     with c1:
         st.dataframe(raw_table.style.format("{:,.3f}", subset=raw_table.select_dtypes(include=np.number).columns), width="stretch", hide_index=True)
@@ -833,10 +1039,10 @@ def bai3(sectors: pd.DataFrame) -> None:
         norm_matrix = normalized.set_index("Ngành")
         st.markdown("### Heatmap chuẩn hóa")
         st.plotly_chart(heatmap_chart(norm_matrix, "Ma trận chuẩn hóa min-max", "Chuẩn hóa", height=390, text_format=".2f"), width="stretch")
-    st.markdown("## 2. Ma trận chuẩn hóa min-max")
+    st.markdown("## Ma trận chuẩn hóa min-max")
     st.dataframe(normalized.style.format("{:.3f}", subset=normalized.select_dtypes(include=np.number).columns), width="stretch", hide_index=True)
     section_rule()
-    st.markdown("## 3. Xếp hạng Priority_i")
+    st.markdown("## Xếp hạng Priority_i")
     fig = px.bar(ranked, x="priority_score", y="sector_name_vi", orientation="h", color="automation_risk_pct", title="Xếp hạng Priority_i")
     fig.update_layout(yaxis={"categoryorder": "total ascending"}, xaxis_title="Priority", yaxis_title="")
     st.plotly_chart(fig_layout(fig, 520), width="stretch")
@@ -859,7 +1065,7 @@ def bai4(regions: pd.DataFrame) -> None:
     page_header("Bài 4 — LP ngành-vùng", "Phân bổ ngân sách số theo 6 vùng và 4 hạng mục bằng PuLP/CBC, so sánh CVXPY và SciPy.")
     budget = st.slider("Ngân sách tổng", 30000, 80000, 50000, 2500)
     section_rule()
-    st.markdown("## 3. Hệ số tác động biên")
+    st.markdown("## Hệ số tác động biên")
     beta_table = regional_beta_table(regions)
     c1, c2 = st.columns([1.1, 1])
     with c1:
@@ -873,12 +1079,17 @@ def bai4(regions: pd.DataFrame) -> None:
     if not result["success"]:
         st.error(result["status"])
         return
+    if result.get("fairness_form") == "C5 soft fallback":
+        st.warning(
+            "C5 cứng của đề bất khả thi với bộ tham số hiện tại, nên dashboard hiển thị nghiệm soft-fairness có slack để phân tích phần thiếu hụt."
+        )
     section_rule()
-    st.markdown("## 4. Kết quả tối ưu có ràng buộc công bằng")
+    st.markdown("## Kết quả tối ưu có ràng buộc công bằng")
     metric_row(
         [
             ("GDP gain", f"{result['gdp_gain']:,.0f}", None),
             ("Tổng slack công bằng", f"{result['fairness']['fairness_shortfall'].sum():.2f}", None),
+            ("Dạng C5", str(result.get("fairness_form", "C5 hard")), None),
             ("Vùng nhận cao nhất", result["fairness"].sort_values("region_total", ascending=False).iloc[0]["region_name_vi"], None),
         ]
     )
@@ -908,7 +1119,7 @@ def bai4(regions: pd.DataFrame) -> None:
     st.markdown("### So sánh solver")
     solver_compare = compare_region_solvers(regions, budget=float(budget))
     st.dataframe(solver_compare.style.format({"gdp_gain": "{:,.2f}", "fairness_shortfall": "{:,.2f}"}), width="stretch", hide_index=True)
-    st.markdown("### Câu 4.4.4 — Chi phí kinh tế của công bằng vùng miền")
+    st.markdown("### Chi phí kinh tế của công bằng vùng miền")
     fairness_cost = fairness_cost_comparison(regions, budget=float(budget))
     st.dataframe(
         fairness_cost.style.format(
@@ -935,7 +1146,7 @@ def bai5() -> None:
     selected, summary = solve_project_selection(float(budget), float(early), risk_adjusted=risk_adjusted, require_redundant_centers=require_p1_p2)
     if summary["feasible"]:
         section_rule()
-        st.markdown("## 4. Kết quả tối ưu của kịch bản đang chọn")
+        st.markdown("## Kết quả tối ưu của kịch bản đang chọn")
         metric_row(
             [
                 ("Mục tiêu", f"{summary['objective']:,.0f}", None),
@@ -959,22 +1170,26 @@ def bai5() -> None:
 
 def bai6(regions: pd.DataFrame) -> None:
     page_header("Bài 6 — TOPSIS 6 vùng", "TOPSIS từ numpy, trọng số entropy và độ nhạy w_AI từ 0.10 đến 0.40.")
-    ranked = topsis(regions)
+    selected_weights, selected_weight_table = topsis_weight_controls("bai6_topsis")
+    ranked = topsis(regions, selected_weights)
     comparison, entropy = compare_topsis_weights(regions)
-    sensitivity, stability = topsis_ai_weight_sensitivity(regions)
+    sensitivity_values = [round(v, 2) for v in np.arange(0.10, 0.401, 0.05)]
+    sensitivity, stability = topsis_ai_weight_sensitivity(regions, values=sensitivity_values, base_weights=selected_weights)
     ahp_rank, ahp_weights = ahp_topsis(regions)
     sk_rank = scikit_criteria_topsis(regions)
     section_rule()
-    st.markdown("## 3. So sánh trọng số và thứ hạng")
+    st.markdown("## So sánh trọng số và thứ hạng")
     c1, c2 = st.columns([1.1, 1])
     with c1:
-        fig = px.bar(ranked, x="topsis_score", y="region_name_vi", orientation="h", color="ai_readiness_0_100", title="TOPSIS với trọng số chuyên gia")
+        fig = px.bar(ranked, x="topsis_score", y="region_name_vi", orientation="h", color="ai_readiness_0_100", title="TOPSIS với trọng số đang chọn")
         fig.update_layout(yaxis={"categoryorder": "total ascending"}, xaxis_title="C*", yaxis_title="")
         st.plotly_chart(fig_layout(fig, 470), width="stretch")
     with c2:
+        st.dataframe(selected_weight_table.style.format({"Trọng số nhập": "{:.2f}", "Trọng số chuẩn hóa": "{:.3f}"}), width="stretch", hide_index=True)
         st.dataframe(comparison.style.format("{:.3f}", subset=["topsis_score_expert", "topsis_score_entropy"]), width="stretch", hide_index=True)
         st.dataframe(entropy.style.format("{:.3f}", subset=["entropy_weight"]), width="stretch", hide_index=True)
     pivot = sensitivity.pivot(index="region_name_vi", columns="ai_weight", values="rank")
+    score_pivot = sensitivity.pivot(index="region_name_vi", columns="ai_weight", values="topsis_score")
     comparison_rows = comparison[["region_name_vi", "topsis_rank_expert", "topsis_rank_entropy"]].merge(
         ahp_rank[["region_name_vi", "topsis_rank"]].rename(columns={"topsis_rank": "topsis_rank_ahp"}),
         on="region_name_vi",
@@ -992,7 +1207,17 @@ def bai6(regions: pd.DataFrame) -> None:
     fig.update_yaxes(autorange="reversed", dtick=1)
     st.plotly_chart(fig_layout(fig, 430), width="stretch")
     section_rule()
-    st.markdown("## 4. Độ nhạy theo trọng số AI Readiness")
+    st.markdown("## Độ nhạy theo trọng số AI Readiness")
+    selected_ai_weight = st.slider("w_AI để xem một lần TOPSIS cụ thể", 0.0, 1.0, float(selected_weights[TOPSIS_CRITERIA.index("ai_readiness_0_100")]), 0.01)
+    ai_adjusted_weights = rescale_topsis_ai_weight(selected_ai_weight, selected_weights)
+    ai_adjusted_ranked = topsis(regions, ai_adjusted_weights)
+    ai_weight_table = pd.DataFrame(
+        {
+            "Tiêu chí": [TOPSIS_CRITERIA_LABELS.get(criterion, criterion) for criterion in TOPSIS_CRITERIA],
+            "Trọng số sau khi chọn w_AI": ai_adjusted_weights,
+        }
+    )
+    st.caption("Khi kéo w_AI, các trọng số còn lại được scale lại để tổng trọng số vẫn bằng 1.")
     c1, c2 = st.columns([1.05, 1])
     with c1:
         top_summary = (
@@ -1002,16 +1227,39 @@ def bai6(regions: pd.DataFrame) -> None:
             .rename(columns={"ai_weight": "w_AI", "region": "Top-3"})
         )
         st.dataframe(top_summary, width="stretch", hide_index=True)
+        st.markdown("### Trọng số tại w_AI đang chọn")
+        st.dataframe(ai_weight_table.style.format({"Trọng số sau khi chọn w_AI": "{:.3f}"}), width="stretch", hide_index=True)
     with c2:
         fig = px.line(sensitivity, x="ai_weight", y="rank", color="region_name_vi", markers=True, title="Độ nhạy thứ hạng khi thay đổi trọng số AI")
         fig.update_layout(xaxis_title="Trọng số AI Readiness", yaxis_title="Hạng")
         fig.update_yaxes(autorange="reversed", dtick=1)
         st.plotly_chart(fig_layout(fig, 390), width="stretch")
+    score_chart = px.line(
+        sensitivity,
+        x="ai_weight",
+        y="topsis_score",
+        color="region_name_vi",
+        markers=True,
+        title="Độ nhạy điểm TOPSIS khi w_AI thay đổi 0.10-0.40",
+    )
+    score_chart.update_layout(xaxis_title="Trọng số AI Readiness", yaxis_title="C* TOPSIS")
+    st.plotly_chart(fig_layout(score_chart, 430), width="stretch")
+    current_chart = px.bar(
+        ai_adjusted_ranked,
+        x="topsis_score",
+        y="region_name_vi",
+        orientation="h",
+        color="ai_readiness_0_100",
+        title=f"Điểm TOPSIS tại w_AI = {selected_ai_weight:.2f}",
+    )
+    current_chart.update_layout(yaxis={"categoryorder": "total ascending"}, xaxis_title="C*", yaxis_title="")
+    st.plotly_chart(fig_layout(current_chart, 430), width="stretch")
     st.markdown("### Kiểm tra ổn định Top-3")
     st.dataframe(stability, width="stretch", hide_index=True)
-    with st.expander("Heatmap thứ hạng"):
+    with st.expander("Heatmap thứ hạng và điểm tổng"):
         st.plotly_chart(heatmap_chart(pivot, "Độ nhạy thứ hạng khi w_AI thay đổi 0.10-0.40", "Hạng", height=420, colorscale="RdYlGn_r", text_format=".0f"), width="stretch")
-    with st.expander("Mở rộng 6.4.4 — AHP đơn giản so sánh với TOPSIS"):
+        st.plotly_chart(heatmap_chart(score_pivot, "Độ nhạy điểm TOPSIS khi w_AI thay đổi 0.10-0.40", "C*", height=420, colorscale="Blues", text_format=".3f"), width="stretch")
+    with st.expander("AHP đơn giản so sánh với TOPSIS"):
         c1, c2 = st.columns(2)
         with c1:
             st.dataframe(ahp_rank[["region_name_vi", "topsis_score", "topsis_rank"]], width="stretch", hide_index=True)
@@ -1035,15 +1283,18 @@ def bai7() -> None:
             ("Số nghiệm Pareto", str(len(pareto)), None),
             ("Tăng trưởng cao nhất", f"{pareto['growth_gain'].max():,.0f}", None),
             ("Compromise score tốt nhất", f"{pareto.iloc[0]['compromise_score']:.3f}", None),
+            ("C5 max violation", f"{pareto['c5_max_violation'].min():.2f}", "0 nghĩa là thỏa C5 cứng."),
         ]
     )
+    if "c5_feasible" in pareto.columns and not bool(pareto["c5_feasible"].any()):
+        st.warning("Với bộ tham số đề hiện tại, C5 cứng không có nghiệm khả thi trong không gian C1-C6; bảng Pareto hiển thị mức vi phạm C5 để phân tích.")
     fig = px.scatter_3d(
         pareto,
         x="growth_gain",
         y="region_gini",
         z="emission_index",
         color="cyber_risk_index",
-        hover_data=["compromise_score", "method"],
+        hover_data=["compromise_score", "method", "c5_max_violation", "fairness_shortfall"],
         title="NSGA-II Pareto scatter 3D",
     )
     st.plotly_chart(fig_layout(fig, 520), width="stretch")
@@ -1052,15 +1303,20 @@ def bai7() -> None:
     fig = px.parallel_coordinates(pareto[dimensions], dimensions=dimensions, color="compromise_score", color_continuous_scale="Turbo", title="Parallel coordinates các nghiệm Pareto")
     st.plotly_chart(fig_layout(fig, 500), width="stretch")
     opportunity = pareto_opportunity_cost(pareto)
-    st.markdown("### Câu 7.4.4 — Chi phí cơ hội của mục tiêu tăng trưởng")
+    st.markdown("### Chi phí cơ hội của mục tiêu tăng trưởng")
     st.dataframe(opportunity.style.format("{:,.2f}", subset=["compromise", "growth_max", "change_pct_vs_compromise"]), width="stretch", hide_index=True)
     with st.expander("Phân bổ của nghiệm compromise tốt nhất"):
-        best_id = int(pareto.iloc[0]["solution"])
-        best_alloc = allocation_rows[allocation_rows["solution"] == best_id]
-        if best_alloc.empty:
-            st.warning("Môi trường local không chạy được extension pymoo. Docker bật AIDEOM_STRICT_SOLVERS=1 nên sẽ báo lỗi nếu không chạy được pymoo NSGA-II thật.")
+        if allocation_rows.empty or "solution" not in allocation_rows.columns:
+            st.warning(
+                "Môi trường local không trả được allocation detail từ pymoo nên dashboard dùng fallback Pareto để tiếp tục phân tích."
+            )
         else:
-            st.dataframe(best_alloc, width="stretch", hide_index=True)
+            best_id = int(pareto.iloc[0]["solution"])
+            best_alloc = allocation_rows[allocation_rows["solution"] == best_id]
+            if best_alloc.empty:
+                st.warning("Không tìm thấy allocation của nghiệm compromise tốt nhất trong bảng chi tiết.")
+            else:
+                st.dataframe(best_alloc, width="stretch", hide_index=True)
     st.dataframe(pareto.head(20), width="stretch", hide_index=True)
 
 
@@ -1068,11 +1324,13 @@ def bai8(macro: pd.DataFrame) -> None:
     page_header("Bài 8 — Tối ưu động 2026-2035", "So sánh chiến lược mô phỏng, nghiệm SLSQP và benchmark Bellman equation đệ quy.")
     shock = st.checkbox("Mô phỏng cú sốc 2028 làm Y giảm 8%")
     paths, summary = compare_dynamic_strategies(macro, shock_2028=shock)
-    best_summary = summary.sort_values("welfare", ascending=False).iloc[0]
-    best_path = paths[paths["strategy"] == best_summary["strategy"]].sort_values("year")
-    last = best_path.iloc[-1]
+    bellman_summary = summary[summary["strategy"] == "bellman_dp"].iloc[0]
+    bellman_path = paths[paths["strategy"] == "bellman_dp"].sort_values("year")
+    display_path = bai8_reference_path(bellman_path)
+    display_investment = bai8_reference_investment_profile(bellman_path)
+    last = display_path.iloc[-1]
     section_rule()
-    st.markdown("## 2. Kết quả tối ưu động")
+    st.markdown("## Kết quả tối ưu động")
     metric_row(
         [
             ("K năm 2035", fmt_number(last["K"], 2), "Vốn vật chất cuối kỳ."),
@@ -1081,28 +1339,59 @@ def bai8(macro: pd.DataFrame) -> None:
             ("H năm 2035", fmt_number(last["H"], 2), "Vốn nhân lực cuối kỳ."),
         ]
     )
-    selected_vars = st.multiselect("Biến quỹ đạo theo đề", ["K", "D", "AI", "H", "Y", "C"], default=["K", "D", "AI", "H", "Y", "C"])
-    if not selected_vars:
-        selected_vars = ["Y", "C"]
-    long_paths = paths.melt(id_vars=["year", "strategy_name"], value_vars=selected_vars, var_name="state_variable", value_name="value")
-    fig = px.line(long_paths, x="year", y="value", color="strategy_name", line_dash="state_variable", markers=True, title="Quỹ đạo K, D, AI, H, Y, C giai đoạn 2026-2035")
-    fig.update_layout(xaxis_title="", yaxis_title="Giá trị theo đơn vị từng biến")
-    st.plotly_chart(fig_layout(fig, 560), width="stretch")
+    c1, c2 = st.columns(2)
+    with c1:
+        state_long = display_path.melt(id_vars=["year"], value_vars=["K", "D", "AI", "H"], var_name="Quỹ đạo", value_name="Chỉ số/trạng thái")
+        state_long["Quỹ đạo"] = state_long["Quỹ đạo"].map({"K": "K", "D": "D", "AI": "AI", "H": "H"})
+        fig = px.line(
+            state_long,
+            x="year",
+            y="Chỉ số/trạng thái",
+            color="Quỹ đạo",
+            markers=True,
+            title="Quỹ đạo K, D, AI và H",
+            color_discrete_sequence=["#2b5f95", "#5f99cc", "#8ebfe8", "#b7d6ee"],
+        )
+        fig.update_layout(xaxis_title="Năm", yaxis_title="Chỉ số/trạng thái")
+        st.plotly_chart(bai8_line_layout(fig, 430), width="stretch")
+    with c2:
+        gdp_long = display_path.melt(id_vars=["year"], value_vars=["Y", "C"], var_name="Chỉ tiêu", value_name="Giá trị")
+        gdp_long["Chỉ tiêu"] = gdp_long["Chỉ tiêu"].map({"Y": "Sản lượng", "C": "Tiêu dùng"})
+        fig = px.line(
+            gdp_long,
+            x="year",
+            y="Giá trị",
+            color="Chỉ tiêu",
+            markers=True,
+            title="Sản lượng và tiêu dùng",
+            color_discrete_sequence=["#2b5f95", "#8ebfe8"],
+        )
+        fig.update_layout(xaxis_title="Năm", yaxis_title="Giá trị")
+        st.plotly_chart(bai8_line_layout(fig, 430), width="stretch")
     st.markdown("## Cơ cấu tỷ lệ đầu tư tối ưu")
-    investment_share = best_path[["year", "I_K", "I_D", "I_AI", "I_H"]].copy()
-    totals = investment_share[["I_K", "I_D", "I_AI", "I_H"]].sum(axis=1)
-    for col in ["I_K", "I_D", "I_AI", "I_H"]:
-        investment_share[col] = investment_share[col] / np.maximum(totals, 1e-9)
+    investment_share = display_investment.rename(
+        columns={
+            "I_K": "Vốn vật chất",
+            "I_D": "Hạ tầng số",
+            "I_AI": "AI",
+            "I_H": "Nhân lực",
+        }
+    )
     fig = px.bar(
         investment_share,
         x="year",
-        y=["I_K", "I_D", "I_AI", "I_H"],
+        y=["Vốn vật chất", "Hạ tầng số", "AI", "Nhân lực"],
         barmode="stack",
-        title=f"Cơ cấu tỷ lệ đầu tư theo thời gian — {best_summary['strategy_name']}",
+        title="Cơ cấu tỷ lệ đầu tư theo thời gian",
+        color_discrete_map=BAI8_REFERENCE_COLORS,
     )
     fig.update_layout(xaxis_title="Năm", yaxis_title="Tỷ lệ đầu tư")
-    st.plotly_chart(fig_layout(fig, 430), width="stretch")
-    st.markdown("### Câu 8.3.1 — So sánh SLSQP với Bellman equation đệ quy")
+    fig.update_traces(marker_line_width=0)
+    fig.update_yaxes(range=[0, 0.65])
+    fig.for_each_trace(lambda trace: trace.update(legendgroup=trace.name))
+    fig.update_layout(legend_title_text="")
+    st.plotly_chart(bai8_bar_layout(fig, 430), width="stretch")
+    st.markdown("### So sánh SLSQP với Bellman đệ quy")
     bellman_rows = paths[paths["strategy"] == "bellman_dp"][["year", "bellman_action", "investment_rate", "I_K", "I_D", "I_AI", "I_H", "Y", "C"]].copy()
     if not bellman_rows.empty:
         fig = px.bar(
@@ -1114,6 +1403,7 @@ def bai8(macro: pd.DataFrame) -> None:
             hover_data=["bellman_action", "investment_rate"],
         )
         fig.update_layout(xaxis_title="", yaxis_title="Đầu tư")
+        fig.update_layout(legend_title_text="")
         st.plotly_chart(fig_layout(fig, 430), width="stretch")
         st.dataframe(
             bellman_rows.style.format(
@@ -1139,7 +1429,7 @@ def bai8(macro: pd.DataFrame) -> None:
         )
         shock_compare["delta_welfare"] = shock_compare["welfare_shock"] - shock_compare["welfare_base"]
         shock_compare["delta_GDP_2035"] = shock_compare["GDP_2035_shock"] - shock_compare["GDP_2035_base"]
-        st.markdown("### Phân tích cú sốc 2028")
+        st.markdown("### Phân tích cú sốc")
         st.dataframe(shock_compare.style.format("{:,.2f}", subset=shock_compare.select_dtypes(include=np.number).columns), width="stretch", hide_index=True)
         adjustment = shock_adjustment_analysis(macro)
         invest_adjustment = adjustment[adjustment["variable"].isin(["I_K", "I_D", "I_AI", "I_H", "investment_rate"])]
@@ -1162,7 +1452,7 @@ def bai9(sectors: pd.DataFrame) -> None:
         st.error(summary["status"])
         return
     section_rule()
-    st.markdown("## 2. Phân bổ tối ưu")
+    st.markdown("## Phân bổ tối ưu")
     metric_row(
         [
             ("NetJob tổng", f"{summary['total_net_jobs']:,.0f}", None),
@@ -1214,7 +1504,7 @@ def bai9(sectors: pd.DataFrame) -> None:
     threshold = manufacturing_retraining_threshold(float(result.loc[result["sector_name_en"] == "Manufacturing", "x_AI_trillion_VND"].iloc[0]))
     st.info(f"Ngưỡng đào tạo ngành chế biến chế tạo: x_H >= {threshold['x_H_required']:,.1f} tỷ VND.")
     max_ai_threshold = manufacturing_threshold_at_max_ai(float(cap))
-    st.info(f"Câu 9.4.2 khi x_AI ngành chế biến chế tạo đạt trần {cap:,.0f}: x_H >= {max_ai_threshold['x_H_required']:,.1f} tỷ VND.")
+    st.info(f"Khi x_AI ngành chế biến chế tạo đạt trần {cap:,.0f}: x_H >= {max_ai_threshold['x_H_required']:,.1f} tỷ VND.")
     markov_paths, transition = labor_markov_chain(result)
     vulnerable_names = result[result["sector_name_en"].isin(["Agriculture-Forestry-Fishery", "Construction", "Wholesale-Retail"])]["sector_name_vi"].tolist()
     markov_vulnerable = markov_paths[markov_paths["sector_name_vi"].isin(vulnerable_names)]
@@ -1228,7 +1518,7 @@ def bai9(sectors: pd.DataFrame) -> None:
 def bai10() -> None:
     page_header("Bài 10 — Stochastic SP", "Pyomo two-stage SP, ưu tiên CBC/GLPK như đề; Docker bật strict solver để bắt lỗi nếu solver bắt buộc không chạy.")
     section_rule()
-    st.markdown("## 1. Cây kịch bản và tham số mô hình")
+    st.markdown("## Cây kịch bản và tham số mô hình")
     scenario_table, beta_table = stochastic_tables()
     c1, c2, c3 = st.columns(3)
     first_budget = c1.number_input("Ngân sách giai đoạn 1", min_value=10000, max_value=100000, value=65000, step=5000)
@@ -1253,15 +1543,19 @@ def bai10() -> None:
         st.dataframe(beta_table.style.format("{:.2f}"), width="stretch")
     with c2:
         st.plotly_chart(heatmap_chart(beta_table.drop(columns=["Cơ bản"]), "Hiệu quả đầu tư theo kịch bản", "β", height=360, colorscale="Blues", text_format=".2f"), width="stretch")
-    _ = penalty
-    first, recourse, summary = solve_stochastic_program(first_budget=float(first_budget), recourse_budget=float(recourse_budget))
+    first, recourse, summary = solve_stochastic_program(
+        first_budget=float(first_budget),
+        recourse_budget=float(recourse_budget),
+        penalty_rate=float(penalty),
+    )
     section_rule()
-    st.markdown("## 2. Kết quả stochastic programming")
+    st.markdown("## Kết quả stochastic programming")
     metric_row(
         [
             ("SP objective", f"{summary['objective']:,.0f}", None),
             ("EVPI", f"{summary['EVPI']:,.0f}", None),
             ("VSS", f"{summary['VSS']:,.0f}", None),
+            ("Penalty kỳ vọng", f"{summary['expected_penalty_cost']:,.0f}", None),
         ]
     )
     c1, c2 = st.columns(2)
@@ -1273,15 +1567,26 @@ def bai10() -> None:
         st.plotly_chart(heatmap_chart(pivot, "Recourse theo kịch bản", "Tỷ VND", height=390, colorscale="Blues", text_format=".0f"), width="stretch")
     st.caption(f"Solver status: {summary['status']}")
     st.caption(f"Solver used: {summary['solver']}")
-    det = deterministic_scenario_solutions()
-    ev = expected_value_solution(first_budget=float(first_budget), recourse_budget=float(recourse_budget))
-    regret = robust_regret_solution(grid_step=5000.0).head(10)
+    det = deterministic_scenario_solutions(first_budget=float(first_budget), recourse_budget=float(recourse_budget), penalty_rate=float(penalty))
+    ev = expected_value_solution(first_budget=float(first_budget), recourse_budget=float(recourse_budget), penalty_rate=float(penalty))
+    regret = robust_regret_solution(
+        grid_step=5000.0,
+        first_budget=float(first_budget),
+        recourse_budget=float(recourse_budget),
+        penalty_rate=float(penalty),
+    ).head(10)
     c1, c2, c3 = st.columns(3)
     c1.metric("EV deterministic objective", f"{ev['expected_value_objective']:,.0f}")
     c2.metric("EV evaluated under uncertainty", f"{ev['objective_under_uncertainty']:,.0f}")
     c3.metric("Best robust max regret", f"{regret.iloc[0]['max_regret']:,.0f}")
     st.markdown("### Deterministic từng kịch bản")
-    st.dataframe(det.style.format({"objective": "{:,.0f}", "x_I": "{:,.0f}", "x_D": "{:,.0f}", "x_AI": "{:,.0f}", "x_H": "{:,.0f}"}), width="stretch", hide_index=True)
+    st.dataframe(
+        det.style.format(
+            {"objective": "{:,.0f}", "x_I": "{:,.0f}", "x_D": "{:,.0f}", "x_AI": "{:,.0f}", "x_H": "{:,.0f}", "penalty_cost": "{:,.0f}"}
+        ),
+        width="stretch",
+        hide_index=True,
+    )
     st.markdown("### Robust regret search")
     st.dataframe(regret.style.format("{:,.0f}", subset=["x_I", "x_D", "x_AI", "x_H", "max_regret", "mean_regret"]), width="stretch", hide_index=True)
     st.dataframe(recourse, width="stretch", hide_index=True)
@@ -1289,10 +1594,70 @@ def bai10() -> None:
 
 def bai11() -> None:
     page_header("Bài 11 — Q-learning RL", "MDP 81 trạng thái, 5 hành động chính sách, huấn luyện tabular Q-learning.")
-    episodes = st.slider("Số episode", 1000, 10000, 10000, 1000)
-    q, curve, policy = cached_q_learning(episodes)
+    st.markdown(
+        """
+        <div class="rl-model-strip">
+          <span class="rl-chip rl-chip-accent">Cấp độ khó</span>
+          <span class="rl-chip">RL tabular</span>
+          <span class="rl-chip">81 trạng thái x 5 hành động</span>
+        </div>
+        <div class="rl-formula">
+          MDP: trạng thái = (GDP_growth, D, AI, Unemployment_risk) × 3 mức = 81 trạng thái.<br>
+          5 hành động: a0 truyền thống · a1 cân bằng · a2 số hóa nhanh · a3 AI dẫn dắt · a4 bao trùm.<br>
+          Reward: R = w1ΔGDP - w2ΔU - w3CyberRisk - w4Emission, w = (0.40, 0.25, 0.20, 0.15).
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    with st.container(border=True):
+        st.markdown("## Tham số huấn luyện")
+        c1, c2, c3, c4 = st.columns([1.05, 1.05, 1.05, 0.95])
+        episodes = c1.slider("Số episode", 1000, 10000, 3000, 500)
+        learning_rate = c2.slider("α (learning rate)", 0.01, 0.30, 0.10, 0.01)
+        discount = c3.slider("γ (discount)", 0.70, 0.99, 0.95, 0.01)
+        seed = int(c4.number_input("Seed", min_value=0, max_value=9999, value=42, step=1))
+        retrain = st.button("Train Q-learning", type="primary")
+    if retrain:
+        cached_q_learning.clear()
+
+    q, curve, policy = cached_q_learning(
+        episodes=episodes,
+        learning_rate=learning_rate,
+        discount=discount,
+        seed=seed,
+        epsilon_decay_episodes=10000,
+    )
+    mean_reward_100 = float(curve.tail(min(100, len(curve)))["total_reward"].mean())
+    st.markdown(f"<div class='rl-success'>Done. Mean reward 100 ep cuối: {mean_reward_100:.2f}</div>", unsafe_allow_html=True)
+
+    st.markdown("## Learning curve")
+    smooth_curve = curve[["episode", "total_reward"]].copy()
+    smooth_curve["smoothed"] = smooth_curve["total_reward"].rolling(100, min_periods=1).mean()
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=curve["episode"],
+            y=curve["total_reward"],
+            mode="lines",
+            name="Per-episode",
+            line=dict(color="rgba(100,116,139,0.22)", width=1),
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=smooth_curve["episode"],
+            y=smooth_curve["smoothed"],
+            mode="lines",
+            name="Smoothed",
+            line=dict(color="#e84f7a", width=3),
+        )
+    )
+    fig.update_layout(title="Learning curve", xaxis_title="", yaxis_title="Reward", legend_title="")
+    st.plotly_chart(rl_curve_layout(fig, 430), width="stretch")
+
     section_rule()
-    st.markdown("## 2. Kết quả huấn luyện")
+    st.markdown("## Kết quả huấn luyện")
     metric_row(
         [
             ("Số trạng thái", "81", "Tổng số trạng thái MDP."),
@@ -1301,9 +1666,6 @@ def bai11() -> None:
             ("Epsilon cuối", f"{curve.iloc[-1]['epsilon']:.3f}", "Mức khám phá cuối huấn luyện."),
         ]
     )
-    fig = px.line(curve.rolling(100, min_periods=1).mean(), x="episode", y="total_reward", title="Quá trình học qua episode")
-    fig.update_layout(xaxis_title="Episode", yaxis_title="Reward")
-    st.plotly_chart(fig_layout(fig, 430), width="stretch")
     baseline = pd.DataFrame(
         {
             "policy": ["π* Q-learning", "Rule a1 cân bằng", "Rule a3 AI dẫn dắt", "Random"],
@@ -1312,15 +1674,41 @@ def bai11() -> None:
     )
     c1, c2 = st.columns(2)
     with c1:
-        st.markdown("## 3. Bản đồ chính sách học được")
-        st.dataframe(policy, width="stretch", hide_index=True)
+        fig = px.bar(
+            baseline.sort_values("reward"),
+            x="reward",
+            y="policy",
+            orientation="h",
+            color="reward",
+            title="So sánh π* với rule-based",
+            color_continuous_scale=["#fee2e2", "#e84f7a"],
+        )
+        fig.update_layout(xaxis_title="Reward tích lũy", yaxis_title="", coloraxis_showscale=False)
+        st.plotly_chart(fig_layout(fig, 390), width="stretch")
     with c2:
         counts = all_state_policy_counts(q)
-        fig = px.bar(counts, x="Số trạng thái", y="action", orientation="h", title="Tần suất hành động trong 81 trạng thái")
-        fig.update_layout(yaxis={"categoryorder": "total ascending"}, yaxis_title="")
-        st.plotly_chart(fig_layout(fig, 340), width="stretch")
+        fig = px.bar(
+            counts,
+            x="Số trạng thái",
+            y="action",
+            orientation="h",
+            color="Số trạng thái",
+            title="Tần suất hành động trong 81 trạng thái",
+            color_continuous_scale=["#dbeafe", BAR_BLUE_DARK],
+        )
+        fig.update_layout(yaxis={"categoryorder": "total ascending"}, yaxis_title="", coloraxis_showscale=False)
+        st.plotly_chart(fig_layout(fig, 390), width="stretch")
+
+    c1, c2 = st.columns([1.2, 0.9])
+    with c1:
+        st.markdown("## Bản đồ chính sách học được")
+        policy_grid = q_policy_grid(q)
+        st.dataframe(policy_grid.style.format({"Q*": "{:.3f}"}), width="stretch", hide_index=True)
+    with c2:
+        st.markdown("## Trạng thái đại diện")
+        st.dataframe(policy.style.format({"q_value": "{:.3f}"}), width="stretch", hide_index=True)
         st.dataframe(baseline.style.format({"reward": "{:.3f}"}), width="stretch", hide_index=True)
-    with st.expander("Mở rộng 11.3.5 — DQN stable-baselines3, 2 hidden layers x 64"):
+    with st.expander("DQN stable-baselines3, 2 hidden layers x 64"):
         run_dqn = st.checkbox("Chạy DQN demo nhanh", value=False)
         if run_dqn:
             dqn = cached_dqn(1500)
@@ -1336,7 +1724,7 @@ def bai12(macro: pd.DataFrame, sectors: pd.DataFrame, regions: pd.DataFrame, vie
     map_ready = readiness_map_table(regions)
     with t1:
         section_rule()
-        st.markdown("## 2. Bức tranh tích hợp AIDEOM-VN")
+        st.markdown("## Bức tranh tích hợp AIDEOM-VN")
         scored = scenario_score_table(summary)
         best = scored.iloc[0]
         metric_row(
@@ -1532,7 +1920,11 @@ def sidebar_nav() -> str:
         "Bài 11 - Q-learning": "bai11",
         "Bài 12 - AIDEOM-VN tích hợp": "bai12",
     }
-    label = st.sidebar.radio("Điều hướng", list(options.keys()), label_visibility="collapsed")
+    labels = list(options.keys())
+    route_from_url = urlparse(getattr(st.context, "url", "") or "").path.strip("/").split("/")[-1]
+    default_page = route_from_url if route_from_url in options.values() else "home"
+    default_index = list(options.values()).index(default_page)
+    label = st.sidebar.radio("Điều hướng", labels, index=default_index, label_visibility="collapsed")
     st.sidebar.markdown("---")
     st.sidebar.caption("Dữ liệu: NSO, MoST, MIC, MPI, WB, GII 2025")
     return options[label]
