@@ -20,7 +20,7 @@ from aideom_vn.allocation import (
     solve_region_allocation_pulp,
 )
 from aideom_vn.data_loader import load_macro, load_priorities, load_regions, load_sectors, load_vietnam_geojson
-from aideom_vn.dynamic import bellman_dynamic_program, compare_dynamic_strategies, shock_adjustment_analysis
+from aideom_vn.dynamic import INITIAL_STATE, bellman_dynamic_program, compare_dynamic_strategies, dynamic_path_diagnostics, shock_adjustment_analysis
 from aideom_vn.labor import labor_markov_chain, manufacturing_threshold_at_max_ai, solve_labor_allocation
 from aideom_vn.m1_forecast import run_m1
 from aideom_vn.m2_readiness import run_m2
@@ -257,6 +257,11 @@ def test_q_learning_and_missing_exercises() -> None:
     assert len(slsqp_path) == 10
     assert set(["Y", "C", "K", "D", "AI", "H", "I_K", "I_D", "I_AI", "I_H"]).issubset(slsqp_path.columns)
     assert np.allclose(slsqp_path[["I_K", "I_D", "I_AI", "I_H"]].sum(axis=1), slsqp_path["Y"] * slsqp_path["investment_rate"])
+    diagnostics = dynamic_path_diagnostics(slsqp_path)
+    assert diagnostics["investment_nonnegative"]
+    assert diagnostics["tfp_formula_ok"]
+    assert diagnostics["terminal_K_ok"]
+    assert slsqp_path.iloc[-1]["K"] >= INITIAL_STATE["K"]
     bellman_path, bellman_summary = bellman_dynamic_program(load_macro())
     assert len(bellman_path) == 10
     assert bellman_summary["bellman_grid_states"] > 0

@@ -93,10 +93,11 @@ data/*.csv + vietnam.geojson
 
 `dynamic.py`:
 
-- Bài 8 mô phỏng 2026-2035 với trạng thái K/L/D/AI/H/A, output Y, consumption C, welfare chiết khấu log(C).
+- Bài 8 mô phỏng 2026-2035 với trạng thái K/D/AI/H/A, output Y, consumption C, welfare theo `log(C)` hoặc CRRA.
 - `simulate_dynamic_strategy()` chạy các chiến lược rule-based: balanced, front_load, human_first, ai_lead.
-- `optimize_dynamic_slsqp()` tối ưu investment rate và shares mỗi năm bằng SLSQP.
+- `optimize_dynamic_slsqp()` tối ưu investment rate và shares mỗi năm bằng SLSQP, có callback trace và ràng buộc kỳ cuối `K_2035 >= K_2026`.
 - `bellman_dynamic_program()` là benchmark Bellman finite-horizon trên grid K/D/AI/H/A và action set hữu hạn.
+- `dynamic_path_diagnostics()` kiểm tra đầu tư không âm, budget identity, công thức TFP và điều kiện vốn kỳ cuối.
 - `shock_adjustment_analysis()` so baseline và shock 2028 giảm Y 8%, trả delta của I_K/I_D/I_AI/I_H/investment_rate/Y/C.
 
 `labor.py`:

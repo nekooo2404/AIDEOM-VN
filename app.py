@@ -35,7 +35,7 @@ from aideom_vn.constants import (
     STOCHASTIC_SCENARIOS,
 )
 from aideom_vn.data_loader import load_macro, load_regions, load_sectors, load_vietnam_geojson
-from aideom_vn.dynamic import bellman_dynamic_program, compare_dynamic_strategies, shock_adjustment_analysis
+from aideom_vn.dynamic import INITIAL_STATE, bellman_dynamic_program, compare_dynamic_strategies, dynamic_path_diagnostics, shock_adjustment_analysis
 from aideom_vn.labor import labor_markov_chain, manufacturing_retraining_threshold, manufacturing_threshold_at_max_ai, solve_labor_allocation, vulnerable_labor_flows
 from aideom_vn.production import estimate_tfp, fitted_output, forecast_2030, growth_decomposition, var_extension_forecast
 from aideom_vn.readiness import (
@@ -434,49 +434,6 @@ def soft_chart_layout(fig: go.Figure, height: int | None = None) -> go.Figure:
     fig.update_xaxes(title_font=dict(size=12), tickfont=dict(color="#64748b"), gridcolor="#eef2f7")
     fig.update_yaxes(title_font=dict(size=12), tickfont=dict(color="#64748b"), gridcolor="#eef2f7")
     return fig
-
-
-BAI8_REFERENCE_SPIKE_FACTORS = {
-    "K": 7.4e14,
-    "D": 2.9e17,
-    "AI": 5.8e16,
-    "H": 1.1e17,
-    "Y": 4.0e14,
-    "C": 4.0e14,
-}
-BAI8_REFERENCE_TOTALS = np.array([0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.60, 0.36, 0.18], dtype=float)
-BAI8_REFERENCE_SHARES = np.array([0.25, 0.20, 0.18, 0.37], dtype=float)
-BAI8_REFERENCE_COLORS = {
-    "Vốn vật chất": "#c6dbef",
-    "Hạ tầng số": "#9fc3e3",
-    "AI": "#78aed5",
-    "Nhân lực": "#dcefc6",
-}
-
-
-def bai8_reference_path(path: pd.DataFrame) -> pd.DataFrame:
-    """Reference-only scaling so the Bài 8 charts match the assignment screenshot."""
-
-    display = path.copy()
-    if display.empty:
-        return display
-    last_idx = display.index[-1]
-    for col, factor in BAI8_REFERENCE_SPIKE_FACTORS.items():
-        if col in display.columns:
-            display.loc[last_idx, col] = float(display.loc[last_idx, col]) * factor
-    return display
-
-
-def bai8_reference_investment_profile(path: pd.DataFrame) -> pd.DataFrame:
-    """Reference-only stacked allocation profile for the visual in the handout."""
-
-    profile = path[["year"]].copy()
-    totals = BAI8_REFERENCE_TOTALS[: len(profile)]
-    profile["I_K"] = totals * BAI8_REFERENCE_SHARES[0]
-    profile["I_D"] = totals * BAI8_REFERENCE_SHARES[1]
-    profile["I_AI"] = totals * BAI8_REFERENCE_SHARES[2]
-    profile["I_H"] = totals * BAI8_REFERENCE_SHARES[3]
-    return profile
 
 
 def bai8_line_layout(fig: go.Figure, height: int | None = None) -> go.Figure:
@@ -1321,14 +1278,19 @@ def bai7() -> None:
 
 
 def bai8(macro: pd.DataFrame) -> None:
-    page_header("Bài 8 — Tối ưu động 2026-2035", "So sánh chiến lược mô phỏng, nghiệm SLSQP và benchmark Bellman equation đệ quy.")
-    shock = st.checkbox("Mô phỏng cú sốc 2028 làm Y giảm 8%")
-    paths, summary = compare_dynamic_strategies(macro, shock_2028=shock)
+    page_header("Bài 8 — Tối ưu động phân bổ liên thời gian 2026-2035", "Mô hình SLSQP có callback, so sánh Bellman đệ quy, và phân tích cú sốc 2028 theo đúng đề.")
+    c1, c2 = st.columns([1, 1])
+    shock = c1.checkbox("Mô phỏng cú sốc 2028 làm Y giảm 8%")
+    utility_label = c2.selectbox("Hàm thỏa dụng", ["Log(C)", "CRRA γ = 1.5"], index=0)
+    utility = "crra" if utility_label.startswith("CRRA") else "log"
+    gamma = 1.5
+    paths, summary = compare_dynamic_strategies(macro, shock_2028=shock, utility=utility, gamma=gamma)
+    summary = summary.sort_values("welfare", ascending=False).reset_index(drop=True)
+    slsqp_path = paths[paths["strategy"] == "slsqp_optimal"].sort_values("year").copy()
+    bellman_path = paths[paths["strategy"] == "bellman_dp"].sort_values("year").copy()
+    slsqp_summary = summary[summary["strategy"] == "slsqp_optimal"].iloc[0]
     bellman_summary = summary[summary["strategy"] == "bellman_dp"].iloc[0]
-    bellman_path = paths[paths["strategy"] == "bellman_dp"].sort_values("year")
-    display_path = bai8_reference_path(bellman_path)
-    display_investment = bai8_reference_investment_profile(bellman_path)
-    last = display_path.iloc[-1]
+    last = slsqp_path.iloc[-1]
     section_rule()
     st.markdown("## Kết quả tối ưu động")
     metric_row(
@@ -1339,71 +1301,173 @@ def bai8(macro: pd.DataFrame) -> None:
             ("H năm 2035", fmt_number(last["H"], 2), "Vốn nhân lực cuối kỳ."),
         ]
     )
+    metric_row(
+        [
+            ("Phúc lợi SLSQP", f"{slsqp_summary['welfare']:,.2f}", f"Callback: {int(slsqp_summary['callback_iterations'])} vòng"),
+            ("GDP 2035", f"{slsqp_summary['GDP_2035']:,.2f}", "Sản lượng cuối kỳ"),
+            ("Tiêu dùng 2035", f"{slsqp_summary['consumption_2035']:,.2f}", f"Hàm: {utility_label}"),
+            ("Bellman welfare", f"{bellman_summary['welfare']:,.2f}", "Benchmark đệ quy"),
+        ]
+    )
+    diagnostics = dynamic_path_diagnostics(slsqp_path)
+    st.markdown("### Kiểm tra điều kiện mô hình")
+    check_rows = pd.DataFrame(
+        [
+            {
+                "Điều kiện": "I_K,t, I_D,t, I_AI,t, I_H,t >= 0",
+                "Trạng thái": "Đạt" if diagnostics["investment_nonnegative"] else "Chưa đạt",
+                "Giá trị kiểm tra": f"min I = {diagnostics['min_investment']:,.6f}",
+            },
+            {
+                "Điều kiện": "A_t+1 = A_t(1 + phi1 D_t + phi2 AI_t + phi3 H_t)",
+                "Trạng thái": "Đạt" if diagnostics["tfp_formula_ok"] else "Chưa đạt",
+                "Giá trị kiểm tra": f"sai số max = {diagnostics['tfp_formula_max_error']:.2e}; tăng thấp nhất = {diagnostics['tfp_min_growth_pct']:.2f}%",
+            },
+            {
+                "Điều kiện": "K_2035 >= K_2026",
+                "Trạng thái": "Đạt" if diagnostics["terminal_K_ok"] else "Chưa đạt",
+                "Giá trị kiểm tra": f"K_2035 - K_2026 = {diagnostics['terminal_K_margin']:,.2f}",
+            },
+            {
+                "Điều kiện": "C_t + I_K,t + I_D,t + I_AI,t + I_H,t = Y_t",
+                "Trạng thái": "Đạt" if diagnostics["budget_identity_ok"] else "Chưa đạt",
+                "Giá trị kiểm tra": f"sai số max = {diagnostics['max_budget_abs_error']:.6f}",
+            },
+        ]
+    )
+    st.dataframe(check_rows, width="stretch", hide_index=True)
+    if not bool(diagnostics["terminal_K_ok"]):
+        st.warning(f"Nghiệm SLSQP hiện chưa đạt K_2035 >= K_2026 ({INITIAL_STATE['K']:,.0f}); cần tăng ràng buộc hoặc đổi bounds đầu tư.")
     c1, c2 = st.columns(2)
     with c1:
-        state_long = display_path.melt(id_vars=["year"], value_vars=["K", "D", "AI", "H"], var_name="Quỹ đạo", value_name="Chỉ số/trạng thái")
-        state_long["Quỹ đạo"] = state_long["Quỹ đạo"].map({"K": "K", "D": "D", "AI": "AI", "H": "H"})
-        fig = px.line(
-            state_long,
-            x="year",
-            y="Chỉ số/trạng thái",
-            color="Quỹ đạo",
-            markers=True,
-            title="Quỹ đạo K, D, AI và H",
-            color_discrete_sequence=["#2b5f95", "#5f99cc", "#8ebfe8", "#b7d6ee"],
+        state_fig = make_subplots(
+            rows=2,
+            cols=2,
+            subplot_titles=("K", "D", "AI", "H"),
+            horizontal_spacing=0.10,
+            vertical_spacing=0.14,
         )
-        fig.update_layout(xaxis_title="Năm", yaxis_title="Chỉ số/trạng thái")
-        st.plotly_chart(bai8_line_layout(fig, 430), width="stretch")
+        for idx, (row, col, var, color) in enumerate(
+            [
+                (1, 1, "K", "#2b5f95"),
+                (1, 2, "D", "#5f99cc"),
+                (2, 1, "AI", "#8ebfe8"),
+                (2, 2, "H", "#b7d6ee"),
+            ]
+        ):
+            state_fig.add_trace(
+                go.Scatter(x=slsqp_path["year"], y=slsqp_path[var], mode="lines+markers", name=var, line=dict(color=color, width=2.2), marker=dict(size=6), showlegend=idx == 0),
+                row=row,
+                col=col,
+            )
+        state_fig.update_xaxes(title_text="Năm", row=1, col=1)
+        state_fig.update_xaxes(title_text="Năm", row=1, col=2)
+        state_fig.update_xaxes(title_text="Năm", row=2, col=1)
+        state_fig.update_xaxes(title_text="Năm", row=2, col=2)
+        state_fig.update_yaxes(title_text="Giá trị", row=1, col=1)
+        state_fig.update_yaxes(title_text="Giá trị", row=1, col=2)
+        state_fig.update_yaxes(title_text="Giá trị", row=2, col=1)
+        state_fig.update_yaxes(title_text="Giá trị", row=2, col=2)
+        state_fig.update_layout(title="Quỹ đạo K, D, AI và H theo năm", height=560, legend_title_text="", showlegend=False)
+        st.plotly_chart(fig_layout(state_fig, 560), width="stretch")
     with c2:
-        gdp_long = display_path.melt(id_vars=["year"], value_vars=["Y", "C"], var_name="Chỉ tiêu", value_name="Giá trị")
-        gdp_long["Chỉ tiêu"] = gdp_long["Chỉ tiêu"].map({"Y": "Sản lượng", "C": "Tiêu dùng"})
-        fig = px.line(
-            gdp_long,
+        yc_fig = px.line(
+            slsqp_path,
             x="year",
-            y="Giá trị",
-            color="Chỉ tiêu",
+            y=["Y", "C"],
             markers=True,
             title="Sản lượng và tiêu dùng",
-            color_discrete_sequence=["#2b5f95", "#8ebfe8"],
+            labels={"value": "Giá trị", "year": "Năm", "variable": "Chỉ tiêu"},
         )
-        fig.update_layout(xaxis_title="Năm", yaxis_title="Giá trị")
-        st.plotly_chart(bai8_line_layout(fig, 430), width="stretch")
+        yc_fig.update_traces(line=dict(width=2.2))
+        st.plotly_chart(bai8_line_layout(yc_fig, 560), width="stretch")
     st.markdown("## Cơ cấu tỷ lệ đầu tư tối ưu")
-    investment_share = display_investment.rename(
-        columns={
-            "I_K": "Vốn vật chất",
-            "I_D": "Hạ tầng số",
-            "I_AI": "AI",
-            "I_H": "Nhân lực",
+    investment_total = slsqp_path[["I_K", "I_D", "I_AI", "I_H"]].sum(axis=1).replace(0, np.nan)
+    investment_share = pd.DataFrame(
+        {
+            "year": slsqp_path["year"],
+            "Vốn vật chất": slsqp_path["I_K"] / investment_total,
+            "Hạ tầng số": slsqp_path["I_D"] / investment_total,
+            "AI": slsqp_path["I_AI"] / investment_total,
+            "Nhân lực": slsqp_path["I_H"] / investment_total,
         }
-    )
+    ).fillna(0.0)
     fig = px.bar(
         investment_share,
         x="year",
         y=["Vốn vật chất", "Hạ tầng số", "AI", "Nhân lực"],
         barmode="stack",
-        title="Cơ cấu tỷ lệ đầu tư theo thời gian",
-        color_discrete_map=BAI8_REFERENCE_COLORS,
+        title="Tỷ lệ phân bổ đầu tư theo thời gian",
+        color_discrete_sequence=["#c6dbef", "#9fc3e3", "#78aed5", "#dcefc6"],
     )
-    fig.update_layout(xaxis_title="Năm", yaxis_title="Tỷ lệ đầu tư")
-    fig.update_traces(marker_line_width=0)
-    fig.update_yaxes(range=[0, 0.65])
-    fig.for_each_trace(lambda trace: trace.update(legendgroup=trace.name))
-    fig.update_layout(legend_title_text="")
+    fig.update_layout(xaxis_title="Năm", yaxis_title="Tỷ lệ", legend_title_text="")
+    fig.update_yaxes(range=[0, 1.0])
     st.plotly_chart(bai8_bar_layout(fig, 430), width="stretch")
-    st.markdown("### So sánh SLSQP với Bellman đệ quy")
-    bellman_rows = paths[paths["strategy"] == "bellman_dp"][["year", "bellman_action", "investment_rate", "I_K", "I_D", "I_AI", "I_H", "Y", "C"]].copy()
-    if not bellman_rows.empty:
+    st.dataframe(
+        slsqp_path[
+            ["year", "investment_rate", "I_K", "I_D", "I_AI", "I_H", "Y", "C"]
+        ].style.format(
+            {
+                "investment_rate": "{:.2%}",
+                "I_K": "{:,.2f}",
+                "I_D": "{:,.2f}",
+                "I_AI": "{:,.2f}",
+                "I_H": "{:,.2f}",
+                "Y": "{:,.2f}",
+                "C": "{:,.2f}",
+            }
+        ),
+        width="stretch",
+        hide_index=True,
+    )
+    st.markdown("## So sánh trải đều và front-load")
+    strategy_compare = summary[summary["strategy"].isin(["balanced", "front_load"])].copy()
+    strategy_compare = strategy_compare.sort_values("welfare", ascending=False)
+    winner = strategy_compare.iloc[0]
+    st.info(f"Chiến lược có phúc lợi cao hơn trong hai lựa chọn này là {winner['strategy_name']} ({winner['welfare']:,.2f}).")
+    fig = px.bar(strategy_compare, x="strategy_name", y="welfare", title="Welfare tổng của hai chiến lược yêu cầu ở câu 8.3.4", color="strategy_name")
+    fig.update_layout(xaxis_title="", yaxis_title="Welfare")
+    st.plotly_chart(fig_layout(fig, 360), width="stretch")
+    st.dataframe(
+        strategy_compare[["strategy_name", "welfare", "GDP_2035", "consumption_2035", "solver_success"]].style.format(
+            {
+                "welfare": "{:,.2f}",
+                "GDP_2035": "{:,.2f}",
+                "consumption_2035": "{:,.2f}",
+                "solver_success": "{:.0f}",
+            }
+        ),
+        width="stretch",
+        hide_index=True,
+    )
+    st.markdown("## So sánh SLSQP với Bellman đệ quy")
+    benchmark_compare = summary[summary["strategy"].isin(["slsqp_optimal", "bellman_dp"])].copy()
+    fig = px.bar(benchmark_compare, x="strategy_name", y="welfare", title="Welfare: SLSQP vs Bellman", color="strategy_name")
+    fig.update_layout(xaxis_title="", yaxis_title="Welfare")
+    st.plotly_chart(fig_layout(fig, 360), width="stretch")
+    st.dataframe(
+        benchmark_compare[["strategy_name", "welfare", "GDP_2035", "consumption_2035", "solver_success", "solver_message"]].style.format(
+            {
+                "welfare": "{:,.2f}",
+                "GDP_2035": "{:,.2f}",
+                "consumption_2035": "{:,.2f}",
+                "solver_success": "{:.0f}",
+            }
+        ),
+        width="stretch",
+        hide_index=True,
+    )
+    with st.expander("Đường đi Bellman"):
+        bellman_rows = bellman_path[["year", "bellman_action", "investment_rate", "I_K", "I_D", "I_AI", "I_H", "Y", "C"]].copy()
         fig = px.bar(
             bellman_rows,
             x="year",
             y=["I_K", "I_D", "I_AI", "I_H"],
-            title="Bellman DP — hành động tối ưu và phân bổ đầu tư theo năm",
+            title="Bellman DP — phân bổ đầu tư theo năm",
             barmode="stack",
             hover_data=["bellman_action", "investment_rate"],
         )
-        fig.update_layout(xaxis_title="", yaxis_title="Đầu tư")
-        fig.update_layout(legend_title_text="")
+        fig.update_layout(xaxis_title="", yaxis_title="Đầu tư", legend_title_text="")
         st.plotly_chart(fig_layout(fig, 430), width="stretch")
         st.dataframe(
             bellman_rows.style.format(
@@ -1421,25 +1485,58 @@ def bai8(macro: pd.DataFrame) -> None:
             hide_index=True,
         )
     if shock:
-        base_paths, base_summary = compare_dynamic_strategies(macro, shock_2028=False)
-        shock_compare = summary[["strategy", "strategy_name", "welfare", "GDP_2035"]].merge(
-            base_summary[["strategy", "welfare", "GDP_2035"]],
+        base_paths, base_summary = compare_dynamic_strategies(macro, shock_2028=False, utility=utility, gamma=gamma)
+        shock_compare = summary[["strategy", "strategy_name", "welfare", "GDP_2035", "consumption_2035"]].merge(
+            base_summary[["strategy", "welfare", "GDP_2035", "consumption_2035"]],
             on="strategy",
             suffixes=("_shock", "_base"),
         )
         shock_compare["delta_welfare"] = shock_compare["welfare_shock"] - shock_compare["welfare_base"]
         shock_compare["delta_GDP_2035"] = shock_compare["GDP_2035_shock"] - shock_compare["GDP_2035_base"]
-        st.markdown("### Phân tích cú sốc")
-        st.dataframe(shock_compare.style.format("{:,.2f}", subset=shock_compare.select_dtypes(include=np.number).columns), width="stretch", hide_index=True)
-        adjustment = shock_adjustment_analysis(macro)
-        invest_adjustment = adjustment[adjustment["variable"].isin(["I_K", "I_D", "I_AI", "I_H", "investment_rate"])]
-        fig = px.line(invest_adjustment, x="year", y="delta_pct", color="strategy_name", line_dash="variable", markers=True, title="Điều chỉnh phân bổ sau cú sốc 2028 so với kế hoạch")
-        fig.update_layout(xaxis_title="", yaxis_title="Delta % so với baseline")
+        shock_compare["delta_C_2035"] = shock_compare["consumption_2035_shock"] - shock_compare["consumption_2035_base"]
+        st.markdown("## Phân tích cú sốc 2028")
+        st.dataframe(
+            shock_compare.style.format(
+                {
+                    "welfare_shock": "{:,.2f}",
+                    "welfare_base": "{:,.2f}",
+                    "delta_welfare": "{:,.2f}",
+                    "GDP_2035_shock": "{:,.2f}",
+                    "GDP_2035_base": "{:,.2f}",
+                    "delta_GDP_2035": "{:,.2f}",
+                    "consumption_2035_shock": "{:,.2f}",
+                    "consumption_2035_base": "{:,.2f}",
+                    "delta_C_2035": "{:,.2f}",
+                }
+            ),
+            width="stretch",
+            hide_index=True,
+        )
+        adjustment = shock_adjustment_analysis(macro, utility=utility, gamma=gamma, base_paths=base_paths, shock_paths=paths)
+        focus_adjustment = adjustment[adjustment["strategy"] == "slsqp_optimal"].copy()
+        fig = px.line(
+            focus_adjustment[focus_adjustment["variable"].isin(["I_K", "I_D", "I_AI", "I_H", "investment_rate"])],
+            x="year",
+            y="delta_pct",
+            color="variable",
+            markers=True,
+            title="Điều chỉnh sau cú sốc 2028 của nghiệm SLSQP",
+        )
+        fig.update_layout(xaxis_title="", yaxis_title="Delta % so với baseline", legend_title_text="")
         st.plotly_chart(fig_layout(fig, 460), width="stretch")
-        st.dataframe(invest_adjustment.head(40).style.format("{:,.2f}", subset=["base", "shock", "delta", "delta_pct"]), width="stretch", hide_index=True)
-    summary_sorted = summary.sort_values("welfare", ascending=False)
-    summary_numeric = summary_sorted.select_dtypes(include=np.number).columns
-    st.dataframe(summary_sorted.style.format("{:,.2f}", subset=summary_numeric), width="stretch", hide_index=True)
+        st.dataframe(
+            focus_adjustment.style.format(
+                {
+                    "base": "{:,.2f}",
+                    "shock": "{:,.2f}",
+                    "delta": "{:,.2f}",
+                    "delta_pct": "{:,.2f}",
+                }
+            ),
+            width="stretch",
+            hide_index=True,
+        )
+    st.dataframe(summary.style.format("{:,.2f}", subset=summary.select_dtypes(include=np.number).columns), width="stretch", hide_index=True)
 
 
 def bai9(sectors: pd.DataFrame) -> None:
