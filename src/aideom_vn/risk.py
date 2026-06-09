@@ -347,7 +347,10 @@ def _solve_stochastic_linprog(
     return res.x[:n_j], res.x[n_j:].reshape(n_s, n_j), float(-res.fun), True, res.message
 
 
-def solve_stochastic_program_pyomo() -> tuple[pd.DataFrame, pd.DataFrame, dict[str, float | bool | str]]:
+def solve_stochastic_program_pyomo(
+    first_budget: float = 65000.0,
+    recourse_budget: float = 15000.0,
+) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, float | bool | str]]:
     """Solve exercise 10 with Pyomo, preferring CBC/GLPK as stated in the brief."""
 
     scenario_keys = list(STOCHASTIC_SCENARIOS)
@@ -362,8 +365,8 @@ def solve_stochastic_program_pyomo() -> tuple[pd.DataFrame, pd.DataFrame, dict[s
     model.beta_s = pyo.Param(model.S, model.J, initialize=beta_s)
     model.x = pyo.Var(model.J, within=pyo.NonNegativeReals)
     model.y = pyo.Var(model.S, model.J, within=pyo.NonNegativeReals)
-    model.budget1 = pyo.Constraint(expr=sum(model.x[j] for j in model.J) <= 65000)
-    model.budget2 = pyo.Constraint(model.S, rule=lambda m, s: sum(m.y[s, j] for j in m.J) <= 15000)
+    model.budget1 = pyo.Constraint(expr=sum(model.x[j] for j in model.J) <= float(first_budget))
+    model.budget2 = pyo.Constraint(model.S, rule=lambda m, s: sum(m.y[s, j] for j in m.J) <= float(recourse_budget))
     model.ai_capacity = pyo.Constraint(model.S, rule=lambda m, s: m.y[s, "AI"] <= 0.5 * m.x["H"])
     model.obj = pyo.Objective(
         expr=sum(model.beta[j] * model.x[j] for j in model.J)
@@ -398,7 +401,7 @@ def solve_stochastic_program_pyomo() -> tuple[pd.DataFrame, pd.DataFrame, dict[s
     except Exception as exc:
         if os.getenv("AIDEOM_STRICT_SOLVERS") == "1":
             raise
-        x, y, objective, success, status = _solve_stochastic_linprog()
+        x, y, objective, success, status = _solve_stochastic_linprog(first_budget=first_budget, recourse_budget=recourse_budget)
         status = f"Pyomo fallback to SciPy: {exc}" if success else str(exc)
 
     first_stage = pd.DataFrame({"item": ITEMS, "item_label": [ITEM_LABELS[i] for i in ITEMS], "first_stage_budget": x, "base_beta": STOCHASTIC_BETA_BASE})
@@ -416,8 +419,8 @@ def solve_stochastic_program_pyomo() -> tuple[pd.DataFrame, pd.DataFrame, dict[s
                     "scenario_beta": STOCHASTIC_BETA_SCENARIO[s_idx, j],
                 }
             )
-    perfect = expected_value_perfect_information()
-    deterministic_value = expected_value_solution()["objective_under_uncertainty"]
+    perfect = expected_value_perfect_information(first_budget=first_budget, recourse_budget=recourse_budget)
+    deterministic_value = expected_value_solution(first_budget=first_budget, recourse_budget=recourse_budget)["objective_under_uncertainty"]
     summary = {
         "success": bool(success),
         "status": status,
@@ -430,10 +433,13 @@ def solve_stochastic_program_pyomo() -> tuple[pd.DataFrame, pd.DataFrame, dict[s
     return first_stage, pd.DataFrame(recourse_rows), summary
 
 
-def solve_stochastic_program() -> tuple[pd.DataFrame, pd.DataFrame, dict[str, float | bool | str]]:
+def solve_stochastic_program(
+    first_budget: float = 65000.0,
+    recourse_budget: float = 15000.0,
+) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, float | bool | str]]:
     """Backward-compatible alias using Pyomo first and SciPy as fallback."""
 
-    return solve_stochastic_program_pyomo()
+    return solve_stochastic_program_pyomo(first_budget=first_budget, recourse_budget=recourse_budget)
 
 
 def deterministic_scenario_solutions() -> pd.DataFrame:
@@ -462,7 +468,7 @@ def deterministic_scenario_solutions() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def expected_value_solution() -> dict[str, float]:
+def expected_value_solution(first_budget: float = 65000.0, recourse_budget: float = 15000.0) -> dict[str, float]:
     """Solve the expected-value deterministic problem and evaluate it under uncertainty."""
 
     expected_beta = np.average(
@@ -471,7 +477,7 @@ def expected_value_solution() -> dict[str, float]:
         weights=[STOCHASTIC_SCENARIOS[k]["prob"] for k in STOCHASTIC_SCENARIOS],
     )
     beta_second = np.tile(expected_beta, (len(STOCHASTIC_SCENARIOS), 1))
-    x, y, objective, success, _ = _solve_stochastic_linprog(beta_second=beta_second)
+    x, y, objective, success, _ = _solve_stochastic_linprog(first_budget=first_budget, recourse_budget=recourse_budget, beta_second=beta_second)
     first_value = float(STOCHASTIC_BETA_BASE @ x)
     second_value = 0.0
     for s_idx, key in enumerate(STOCHASTIC_SCENARIOS):
@@ -479,12 +485,12 @@ def expected_value_solution() -> dict[str, float]:
     return {"success": float(success), "expected_value_objective": objective, "objective_under_uncertainty": first_value + second_value}
 
 
-def expected_value_perfect_information() -> float:
+def expected_value_perfect_information(first_budget: float = 65000.0, recourse_budget: float = 15000.0) -> float:
     """Expected objective if the scenario were known before choosing recourse."""
 
     value = 0.0
     for idx, key in enumerate(STOCHASTIC_SCENARIOS):
-        value += STOCHASTIC_SCENARIOS[key]["prob"] * (65000.0 * STOCHASTIC_BETA_BASE.max() + 15000.0 * STOCHASTIC_BETA_SCENARIO[idx].max())
+        value += STOCHASTIC_SCENARIOS[key]["prob"] * (first_budget * STOCHASTIC_BETA_BASE.max() + recourse_budget * STOCHASTIC_BETA_SCENARIO[idx].max())
     return float(value)
 
 

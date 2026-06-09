@@ -101,7 +101,7 @@ def forecast_2030(macro: pd.DataFrame) -> pd.DataFrame:
     for year in years:
         step = year - 2025
         K = base["K_capital_trillion_VND"] * (1.06**step)
-        L = base["L_labor_million"] * (1.006**step)
+        L = base["L_labor_million"] * (1.06**step)
         D = np.interp(year, [2025, 2030], [base["D_digital_share_pct"], 30.0])
         AI = np.interp(year, [2025, 2030], [base["AI_digital_firms_thousand"], 100.0])
         H = np.interp(year, [2025, 2030], [base["H_trained_labor_pct"], 35.0])

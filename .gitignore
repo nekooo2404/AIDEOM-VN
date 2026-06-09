@@ -11,6 +11,7 @@ env/
 .env.*
 
 outputs/
+reports/ui_checks/
 *.log
 
 .DS_Store
