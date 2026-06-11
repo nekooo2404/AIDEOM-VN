@@ -273,3 +273,6 @@ def test_q_learning_and_missing_exercises() -> None:
     assert np.isfinite(evaluate_random_policy(episodes=5))
     dqn = dqn_extension_baseline(total_timesteps=1)
     assert "available" in dqn
+    assert "importlib' has no attribute 'metadata" not in str(dqn.get("status", ""))
+    if not dqn["available"]:
+        assert dqn["mean_reward"] is None

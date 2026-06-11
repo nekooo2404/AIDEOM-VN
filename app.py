@@ -401,7 +401,7 @@ def cached_bai12_rl_summary(episodes: int = 1000) -> tuple[pd.DataFrame, pd.Data
 
 
 @st.cache_data
-def cached_dqn(total_timesteps: int = 1500) -> dict[str, float | bool | str]:
+def cached_dqn(total_timesteps: int = 1500) -> dict[str, float | bool | str | None]:
     return dqn_extension_baseline(total_timesteps=total_timesteps)
 
 
@@ -1809,7 +1809,12 @@ def bai11() -> None:
         run_dqn = st.checkbox("Chạy DQN demo nhanh", value=False)
         if run_dqn:
             dqn = cached_dqn(1500)
-            st.json(dqn)
+            if dqn.get("available"):
+                st.success(str(dqn["status"]))
+                st.metric("Mean reward", f"{float(dqn['mean_reward']):.2f}")
+            else:
+                st.warning(str(dqn["status"]))
+                st.caption("Cài stable-baselines3/torch trong môi trường chạy app để bật phần DQN mở rộng.")
         else:
             st.caption("Bật checkbox để train DQN demo. Tabular Q-learning là phần bắt buộc của đề.")
 
@@ -1905,7 +1910,7 @@ def bai12(macro: pd.DataFrame, sectors: pd.DataFrame, regions: pd.DataFrame, vie
             )
             st.plotly_chart(fig_layout(fig), width="stretch")
             with st.expander("GeoJSON đang dùng"):
-                st.json({"file": "data/vietnam.geojson", "features": len(vietnam_geojson.get("features", [])), "source": "C:\\Users\\buiho\\Downloads\\vietnam.geojson"})
+                st.json({"file": "data/vietnam.geojson", "features": len(vietnam_geojson.get("features", []))})
         with c2:
             fig = px.bar(topsis(regions), x="topsis_score", y="region_name_vi", orientation="h", color="ai_readiness_0_100", title="TOPSIS 6 vùng")
             fig.update_layout(yaxis={"categoryorder": "total ascending"})

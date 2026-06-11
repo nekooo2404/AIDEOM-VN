@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib
+
 import numpy as np
 import pandas as pd
 import gymnasium as gym
@@ -293,7 +295,22 @@ def evaluate_random_policy(episodes: int = 200, seed: int = 42) -> float:
     return float(np.mean(rewards))
 
 
-def dqn_extension_baseline(total_timesteps: int = 1500, seed: int = 42) -> dict[str, float | bool | str]:
+def _ensure_importlib_metadata() -> None:
+    """Load importlib.metadata for optional libraries that access it lazily."""
+
+    if hasattr(importlib, "metadata"):
+        return
+    try:
+        import importlib.metadata as metadata_module
+    except Exception:
+        try:
+            import importlib_metadata as metadata_module  # type: ignore[import-not-found]
+        except Exception:
+            return
+    setattr(importlib, "metadata", metadata_module)
+
+
+def dqn_extension_baseline(total_timesteps: int = 1500, seed: int = 42) -> dict[str, float | bool | str | None]:
     """Optional exercise 11.3.5 DQN baseline with two 64-unit hidden layers.
 
     The function is intentionally optional: if stable-baselines3 or torch is
@@ -301,10 +318,11 @@ def dqn_extension_baseline(total_timesteps: int = 1500, seed: int = 42) -> dict[
     instead of failing the core assignment.
     """
 
+    _ensure_importlib_metadata()
     try:
         from stable_baselines3 import DQN
     except Exception as exc:
-        return {"available": False, "status": f"stable-baselines3 unavailable: {exc}", "mean_reward": float("nan")}
+        return {"available": False, "status": f"stable-baselines3 unavailable: {exc}", "mean_reward": None}
 
     env = VietnamEconomyEnv(seed=seed)
     model = DQN(
